@@ -365,9 +365,16 @@ app.post('/api/nodes/delete', T, wrap((req, res) => {
 require('./src/quizzes')(app, { HttpError, wrap });
 
 // ───────── الواجهة الأمامية ─────────
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', index: 'index.html' }));
+// الكود (HTML/JS/CSS) يُعاد التحقق منه في كل زيارة حتى تظهر التحديثات فورًا؛ الخطوط والصور تُخزَّن طويلًا
+app.use(express.static(path.join(__dirname, 'public'), {
+  index: 'index.html',
+  setHeaders(res, file) {
+    if (/\.(html|js|css)$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
+    else res.setHeader('Cache-Control', 'public, max-age=604800');
+  },
+}));
 app.use('/api', (req, res) => res.status(404).json({ error: 'المسار غير موجود.' }));
-app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('*', (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(__dirname, 'public', 'index.html')));
 
 // معالجة الأخطاء
 app.use((err, req, res, next) => {
