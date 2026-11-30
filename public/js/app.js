@@ -4,6 +4,7 @@ import { $, $$, esc, fname, api, num, size, date, fileTypeBadge, isImage, toast,
 import * as Up from './upload.js';
 import { initQuiz, quizPanel, viewQuizEditor, viewQuiz, viewGrade } from './quiz.js';
 import { initWorks, viewWorks, viewStudentReport } from './works.js';
+import { initProfile, viewMyProfile, avatarHTML } from './profile.js';
 
 const state = { sections: [], semesters: [], role: 'guest', name: '', grade: null, counts: [], workCounts: [] };
 const main = $('#main');
@@ -17,7 +18,8 @@ const isLogged = () => state.role !== 'guest';
 // الطالب يرى رياضيات صفّه فقط، إضافة إلى القدرات والتحصيلي وأعماله
 const canSeeSection = (id) => isTeacher() || !/^grade-\d$/.test(id) || id === state.grade;
 const visibleSections = () => state.sections.filter((x) => canSeeSection(x.id));
-async function refreshMe() { const me = await api('/api/me'); state.role = me.role; state.name = me.name || ''; state.grade = me.grade || null; }
+function applyMe(me) { Object.assign(state, { role: me.role, name: me.name || '', grade: me.grade || null, id: me.id || null, avatar: me.avatar || null, color1: me.color1 || null }); }
+async function refreshMe() { applyMe(await api('/api/me')); }
 async function loadWorkCounts() { try { state.workCounts = (await api('/api/works/counts')).counts; } catch { state.workCounts = []; } }
 const workCount = (f) => state.workCounts.filter((c) => Object.entries(f).every(([k, v]) => c[k] === v)).reduce((a, c) => a + c.works, 0);
 const notAllowed = () => notFound('هذا المحتوى غير متاح لصفّك.');
@@ -50,7 +52,7 @@ function renderHeader() {
     </a>
     ${entered ? `<nav class="nav" aria-label="التنقل الرئيسي">
       <a href="#/home" class="${r.startsWith('#/home') ? 'on' : ''}">الرئيسية</a>
-      ${isTeacher() ? `<a href="#/dashboard" class="${r.startsWith('#/dashboard') ? 'on' : ''}">لوحة التحكم</a>` : ''}
+      ${isTeacher() ? `<a href="#/dashboard" class="${r.startsWith('#/dashboard') ? 'on' : ''}">لوحة التحكم</a>` : `<a href="#/profile" class="${r.startsWith('#/profile') ? 'on' : ''}">حسابي</a>`}
       <a href="#/search" class="${r.startsWith('#/search') ? 'on' : ''}">البحث</a>
     </nav>
     <form class="top-search" role="search" id="top-search">
@@ -63,7 +65,7 @@ function renderHeader() {
         ? `<span class="role-chip">${icon('shield', 15)}<span>معلم</span></span>
            <a class="icon-btn mobile-only" href="#/dashboard" aria-label="لوحة التحكم">${icon('dashboard', 19)}</a>
            <button class="icon-btn" id="logout-btn" aria-label="تسجيل الخروج" title="تسجيل الخروج">${icon('logout', 19)}</button>`
-        : entered ? `<span class="role-chip stu">${icon('user', 15)}<span>${esc(state.name)}</span></span>
+        : entered ? `<a class="me-chip" href="#/profile" title="حسابي">${avatarHTML(state, 30)}<span>${esc(state.name.split(' ')[0])}</span></a>
            <button class="icon-btn" id="logout-btn" aria-label="تسجيل الخروج" title="تسجيل الخروج">${icon('logout', 19)}</button>` : ''}
     </div></div>`;
   $('#theme-btn').onclick = toggleTheme;
@@ -697,8 +699,8 @@ async function loadStudents() {
     const q = $('#st-q').value.trim().toLowerCase(); const gf = $('#st-g').value;
     const rows = (q ? list.filter((x) => x.name.toLowerCase().includes(q)) : list).filter((x) => !gf || x.grade === gf);
     $('#st-list').innerHTML = rows.length ? rows.map((x) => `<div class="st-row">
-        <span class="av">${esc([...x.name.trim()][0] || '؟')}</span>
-        <div><a class="st-link" href="#/student/${x.id}"><b>${esc(x.name)}</b></a><small>${GRADE_NAMES[x.grade] || ''} · انضم ${date(x.createdAt)}${x.lastLogin ? ' · آخر دخول ' + date(x.lastLogin) : ''}</small></div>
+        <a class="av-link" href="#/student/${x.id}">${avatarHTML(x, 40)}</a>
+        <div><a class="st-link" href="#/student/${x.id}"><b>${esc(x.name)}</b></a><small>${GRADE_NAMES[x.grade] || ''}${x.rating ? ` · ${'★'.repeat(x.rating)}` : ''} · انضم ${date(x.createdAt)}${x.lastLogin ? ' · آخر دخول ' + date(x.lastLogin) : ''}</small></div>
         <div class="acts"><a class="kebab" href="#/student/${x.id}" title="الدرجات والأعمال" aria-label="درجات وأعمال ${esc(x.name)}">${icon('clipboard', 17)}</a><button class="kebab" data-reset="${x.id}" title="تعيين كلمة مرور جديدة" aria-label="تعيين كلمة مرور جديدة لـ ${esc(x.name)}">${icon('key', 17)}</button>
           <button class="kebab del" data-sdel="${x.id}" title="حذف الحساب" aria-label="حذف حساب ${esc(x.name)}">${icon('trash', 17)}</button></div></div>`).join('')
       : `<p class="muted">${list.length ? 'لا توجد نتائج مطابقة.' : 'لم يسجّل أي طالب بعد. يستطيع الطلاب إنشاء حساباتهم من صفحة الدخول.'}</p>`;
@@ -749,6 +751,7 @@ async function route() {
       }
     }
     if (parts[0] === 'student' && /^\d+$/.test(parts[1] || '')) return await viewStudentReport(parts[1]);
+    if (parts[0] === 'profile') return await viewMyProfile();
     if (parts[0] === 's' && parts[1] === 'student-work' && parts.length >= 4) return parts.length === 4 ? await viewWorks(parts[1], parts[2], parts[3], params) : notFound();
     if (parts[0] === 's') {
       if (parts.length === 2) return await viewSection(parts[1]);
@@ -771,11 +774,12 @@ addEventListener('hashchange', () => {
 
 initQuiz({ main, state, go, href, crumbs, pageHead, sec, sem, cat, isTeacher, notFound, route, GRADE_NAMES });
 initWorks({ main, state, go, href, crumbs, pageHead, sec, sem, cat, isTeacher, notFound, route, GRADE_NAMES });
+initProfile({ main, state, go, href, crumbs, pageHead, sec, sem, cat, isTeacher, notFound, route, GRADE_NAMES, renderHeader });
 
 (async function boot() {
   try {
     const [s, me] = await Promise.all([api('/api/structure'), api('/api/me')]);
-    Object.assign(state, s); state.role = me.role; state.name = me.name || ''; state.grade = me.grade || null;
+    Object.assign(state, s); applyMe(me);
   } catch (e) {
     main.innerHTML = `<div class="container"><div class="empty"><h3>تعذّر الاتصال بالخادم</h3><p>${esc(e.message)}</p></div></div>`; return;
   }

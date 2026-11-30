@@ -405,7 +405,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
 
   // ───── تقرير الطالب الفردي (المعلم) ─────
   app.get('/api/students/:id/report', T, wrap((req, res) => {
-    const st = D.db.prepare('SELECT id, name, grade, created_at, last_login FROM students WHERE id = ?').get(Number(req.params.id));
+    const st = D.db.prepare('SELECT * FROM students WHERE id = ?').get(Number(req.params.id));
     if (!st) throw new HttpError(404, 'الطالب غير موجود.');
     const session = { role: 'student', student: st };
     const f = AC.sectionFilter(session);
@@ -424,7 +424,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     });
     const works = D.db.prepare('SELECT id, title, semester, category, rating, featured, created_at FROM works WHERE student_id = ? ORDER BY created_at DESC').all(st.id)
       .map((w) => ({ id: w.id, title: w.title, semester: w.semester, category: w.category, rating: w.rating, featured: Boolean(w.featured), createdAt: w.created_at }));
-    res.json({ student: { id: st.id, name: st.name, grade: st.grade, createdAt: st.created_at, lastLogin: st.last_login }, quizzes: rows, works });
+    res.json({ student: require('./profile').publicProfile(st, { forTeacher: true }), quizzes: rows, works });
   }));
 
   // أعداد الاختبارات لكل تصنيف (لعرضها على البطاقات)

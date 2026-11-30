@@ -1,6 +1,7 @@
 // أعمال الطلاب (خاصة بكل طالب + تقييم المعلم) وتقرير الطالب الفردي
 import { icon } from './icons.js';
 import { $, $$, esc, api, num, size, date, fname, fileTypeBadge, toast, modal, confirmDialog } from './ui.js';
+import { profileCard, teacherRatingPanel } from './profile.js';
 
 let X;
 export function initWorks(ctx) { X = ctx; }
@@ -187,9 +188,14 @@ export async function viewStudentReport(id) {
   const where = (q) => `${X.sec(q.section)?.title || ''} · ${X.sem(q.semester)?.short || ''} · ${X.cat(q.section, q.category)?.title || ''}`;
   X.main.innerHTML = `<div class="container">
     ${X.crumbs([{ label: 'الرئيسية', href: '#/home' }, { label: 'لوحة التحكم', href: '#/dashboard' }, { label: st.name }])}
-    <div class="page-head"><div class="ph-ic report-av">${esc([...st.name.trim()][0] || '؟')}</div>
-      <div class="grow"><h1>${esc(st.name)}</h1><p>${X.GRADE_NAMES[st.grade] || ''} · انضم ${date(st.createdAt)}${st.lastLogin ? ` · آخر دخول ${date(st.lastLogin)}` : ''}</p></div>
-      <a class="btn back-btn" href="#/dashboard">${icon('arrowR', 18)}<span class="btn-label">رجوع</span></a></div>
+    <div class="report-top">
+      <div id="rep-card"></div>
+      <div class="report-side">
+        <div class="panel rep-meta"><a class="btn sm back-btn" href="#/dashboard">${icon('arrowR', 16)} رجوع</a>
+          <p class="muted small">${st.lastLogin ? `آخر دخول ${date(st.lastLogin)}` : ''}</p></div>
+        <div id="rep-rate"></div>
+      </div>
+    </div>
     <div class="stats">
       <div class="stat"><span class="s-ic">${icon('exam', 24)}</span><div><b>${num(done.length)} / ${num(quizzes.length)}</b><span>اختبار تم حلّه</span></div></div>
       <div class="stat g"><span class="s-ic">${icon('award', 24)}</span><div><b>${avgPct === null ? '—' : num(avgPct) + '٪'}</b><span>متوسط الدرجات</span></div></div>
@@ -213,4 +219,9 @@ export async function viewStudentReport(id) {
         <a class="btn sm" href="#/s/student-work/${w.semester}/${w.category}?student=${st.id}">${icon('eye', 15)} فتح</a></div>`).join('')}</div>`
         : '<p class="muted">لم يرفع الطالب أي أعمال بعد.</p>'}
     </div></div>`;
+  const cardStats = [[`${num(done.length)}/${num(quizzes.length)}`, 'اختبار'], [avgPct === null ? '—' : `${num(avgPct)}٪`, 'المتوسط'], [num(works.length), 'عمل']];
+  const drawCard = (p) => { $('#rep-card').innerHTML = profileCard(p, { stats: cardStats }); };
+  drawCard(st);
+  const rp = teacherRatingPanel(st, (np) => drawCard(np));
+  $('#rep-rate').innerHTML = rp.html; rp.bind();
 }

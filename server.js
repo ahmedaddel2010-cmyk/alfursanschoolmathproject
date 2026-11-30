@@ -81,7 +81,9 @@ app.get('/api/me', (req, res) => {
   const s = A.readSession(req);
   if (!s) return res.json({ role: 'guest' });
   if (s.role === 'teacher') return res.json({ role: 'teacher', name: 'المعلم' });
-  res.json({ role: 'student', name: s.student.name, grade: s.student.grade });
+  const st = D.db.prepare('SELECT * FROM students WHERE id = ?').get(s.student.id);
+  const p = require('./src/profile').publicProfile(st);
+  res.json({ role: 'student', id: st.id, name: st.name, grade: st.grade, avatar: p.avatar, color1: p.color1 });
 });
 
 // ───────── حسابات الطلاب (الاسم الحقيقي + الصف + كلمة المرور) ─────────
@@ -92,7 +94,7 @@ function readGrade(raw) {
   if (!GRADES.includes(grade)) throw new HttpError(400, 'يرجى اختيار الصف.');
   return grade;
 }
-const publicStudent = (st) => ({ id: st.id, name: st.name, grade: st.grade, createdAt: st.created_at, lastLogin: st.last_login });
+const publicStudent = (st) => require('./src/profile').publicProfile(st, { forTeacher: true });
 
 app.post('/api/students/register', A.loginRateLimit, wrap((req, res) => {
   const name = N.cleanName(req.body?.name);
@@ -228,6 +230,8 @@ app.delete('/api/students/:id', T, wrap((req, res) => {
   const keys = [
     ...D.db.prepare('SELECT f.storage_key FROM work_files f JOIN works w ON w.id = f.work_id WHERE w.student_id = ?').all(id),
     ...D.db.prepare(`SELECT storage_key FROM quiz_images WHERE kind = 'answer' AND student_id = ?`).all(id),
+    ...D.db.prepare('SELECT avatar_key AS storage_key FROM students WHERE id = ? AND avatar_key IS NOT NULL').all(id),
+    ...D.db.prepare('SELECT banner_key AS storage_key FROM students WHERE id = ? AND banner_key IS NOT NULL').all(id),
   ];
   const r = D.db.prepare('DELETE FROM students WHERE id = ?').run(id);
   if (!r.changes) throw new HttpError(404, 'الطالب غير موجود.');
@@ -371,6 +375,7 @@ app.post('/api/nodes/delete', T, wrap((req, res) => {
 // ───────── الاختبارات الإلكترونية ─────────
 require('./src/quizzes')(app, { HttpError, wrap });
 require('./src/works')(app, { HttpError, wrap });
+require('./src/profile')(app, { HttpError, wrap });
 
 // ───────── الواجهة الأمامية ─────────
 // الكود (HTML/JS/CSS) يُعاد التحقق منه في كل زيارة حتى تظهر التحديثات فورًا؛ الخطوط والصور تُخزَّن طويلًا

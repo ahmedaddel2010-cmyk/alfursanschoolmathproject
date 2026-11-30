@@ -707,3 +707,75 @@ a.kebab { display: grid; }
   .wc-body b { font-size: 14.5px; }
   .works-filter .input { flex: 1 1 140px; }
 }
+
+/* ═════════ الملف الشخصي (بأسلوب ديسكورد) ═════════ */
+.av-img { border-radius: 50%; object-fit: cover; display: block; flex: none; background: var(--surface-2); }
+.av-ph { border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 800; font-family: var(--f-head); background: var(--accent-soft); color: var(--accent); }
+.av-link { display: block; border-radius: 50%; }
+.me-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); font-weight: 600; font-size: 14px; transition: .2s; max-width: 170px; }
+.me-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+.pcard { --pc1: var(--brand); --pc2: var(--brand-2); --ptxt: var(--text); --pmuted: var(--muted); --pinner: var(--surface-2);
+  position: relative; border-radius: 22px; overflow: hidden; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg); color: var(--ptxt); max-width: 420px; width: 100%; }
+.pcard.themed { background: linear-gradient(180deg, var(--pc1), var(--pc2)); border: 0; padding: 4px; }
+.pc-banner { height: 130px; background-color: var(--pc1); background-size: cover; background-position: center; }
+.pcard.themed .pc-banner { border-radius: 18px 18px 0 0; }
+.pcard:not(.themed) .pc-banner { background-image: linear-gradient(135deg, var(--brand), var(--brand-2) 60%, var(--green)); }
+.pc-head { position: relative; height: 54px; padding-inline: 20px; display: flex; justify-content: space-between; align-items: flex-start; }
+.pc-av { position: absolute; top: -50px; inset-inline-start: 18px; border-radius: 50%; padding: 6px; background: var(--surface); }
+.pcard.themed .pc-av { background: color-mix(in srgb, var(--pc1) 55%, #000 0%); }
+.pc-av .av-img, .pc-av .av-ph { width: 92px !important; height: 92px !important; }
+.pc-badge { margin-inline-start: auto; margin-top: 10px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 10px; background: rgba(0, 0, 0, .28); color: #FFD54A; font-weight: 700; font-size: 13px; }
+.pcard:not(.themed) .pc-badge { background: var(--surface-2); color: #C98A00; }
+.pc-inner { margin: 0 12px 12px; padding: 14px 16px; border-radius: 16px; background: var(--pinner); display: grid; gap: 10px; }
+.pcard.themed .pc-inner { backdrop-filter: blur(6px); }
+.pc-name { font-size: 22px; font-weight: 800; color: var(--ptxt); overflow-wrap: anywhere; }
+.pc-sub { color: var(--pmuted); font-size: 14px; margin-top: -6px; }
+.pc-inner hr { border: 0; border-top: 1px solid color-mix(in srgb, var(--ptxt) 18%, transparent); margin: 2px 0; width: 100%; }
+.pc-inner section h4 { font-size: 12px; font-weight: 800; color: var(--ptxt); margin: 0 0 4px; letter-spacing: 0; }
+.pc-inner section p { font-size: 14.5px; color: var(--ptxt); }
+.pc-bio { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pc-empty { color: var(--pmuted) !important; font-style: italic; }
+.pc-inner .stars { color: color-mix(in srgb, var(--ptxt) 25%, transparent); }
+.pc-inner .stars i.on { color: #FFC107; }
+.pc-stats { display: flex; gap: 8px; }
+.pc-stats div { flex: 1; display: grid; text-align: center; padding: 8px 4px; border-radius: 12px; background: color-mix(in srgb, var(--ptxt) 8%, transparent); }
+.pc-stats b { font-size: 18px; color: var(--ptxt); }
+.pc-stats span { font-size: 12px; color: var(--pmuted); }
+
+.prof-grid { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 22px; align-items: start; }
+.prof-forms { display: grid; gap: 18px; }
+.prof-forms .panel { display: grid; gap: 14px; }
+.prof-forms .panel h2 { margin-bottom: 0; }
+.prof-preview { position: sticky; top: 90px; display: grid; gap: 8px; justify-items: center; }
+.prev-label { display: flex; gap: 6px; align-items: center; }
+.media-row { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.media-prev.av { width: 84px; height: 84px; border-radius: 50%; }
+.media-prev.bn { width: 220px; height: 76px; border-radius: 14px; background: linear-gradient(135deg, var(--brand), var(--brand-2) 60%, var(--green)); background-size: cover; background-position: center; border: 1px solid var(--border); }
+.media-acts { display: grid; gap: 4px; flex: 1; min-width: 180px; }
+.media-acts > div { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.media-acts label { cursor: pointer; }
+label.btn.busy { pointer-events: none; opacity: .6; }
+.presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.preset { width: 38px; height: 38px; border-radius: 12px; border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border-2); cursor: pointer; transition: transform .15s; }
+.preset:hover { transform: scale(1.1); }
+.color-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.color-pick { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border-radius: 12px; border: 1px solid var(--border); cursor: pointer; font-size: 14px; }
+.color-pick input { width: 34px; height: 34px; border: 0; padding: 0; background: none; cursor: pointer; border-radius: 8px; }
+.color-pick input::-webkit-color-swatch-wrapper { padding: 0; }
+.color-pick input::-webkit-color-swatch { border: 0; border-radius: 8px; }
+
+.report-top { display: grid; grid-template-columns: 420px minmax(0, 1fr); gap: 22px; align-items: start; margin-bottom: 22px; }
+.report-side { display: grid; gap: 14px; }
+.rep-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; }
+.rate-panel { display: grid; gap: 10px; }
+.rate-panel h2 { margin-bottom: 0; }
+.rate-panel .star-pick { justify-content: flex-start; direction: ltr; }
+.rate-panel .btn { justify-self: start; }
+@media (max-width: 1000px) {
+  .prof-grid, .report-top { grid-template-columns: 1fr; }
+  .prof-preview { position: static; order: -1; }
+  .pcard { margin-inline: auto; }
+}
+@media (max-width: 760px) { .me-chip span { display: none; } .me-chip { padding: 3px; } }
