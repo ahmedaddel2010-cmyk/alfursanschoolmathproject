@@ -55,7 +55,7 @@ function readSession(req) {
     if (s.exp < Date.now()) return null;
     if (s.role === 'teacher') return s.pv === getSetting('password_version') ? s : null;
     if (s.role === 'student') {
-      const st = db.prepare('SELECT id, name, username, grade, token_version FROM students WHERE id = ?').get(s.sid);
+      const st = db.prepare('SELECT id, name, grade, token_version FROM students WHERE id = ?').get(s.sid);
       return st && st.token_version === s.tv ? { ...s, student: st } : null; // حذف الحساب أو تغيير كلمة مروره يُنهي الجلسة
     }
     return null;

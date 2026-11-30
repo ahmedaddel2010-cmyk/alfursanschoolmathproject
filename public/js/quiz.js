@@ -1,9 +1,40 @@
 // الاختبارات الإلكترونية: محرر المعلم، حل الطالب، النتائج، التصحيح
 import { icon } from './icons.js';
-import { $, $$, esc, api, num, date, toast, confirmDialog } from './ui.js';
+import { $, $$, esc, api, num, date, toast, confirmDialog, modal } from './ui.js';
 
 let X; // سياق التطبيق (يُمرَّر من app.js)
-export function initQuiz(ctx) { X = ctx; }
+export function initQuiz(ctx) {
+  X = ctx;
+  // تكبير الصور عند الضغط عليها
+  document.addEventListener('click', (e) => {
+    const img = e.target.closest('img.zoomable'); if (!img) return;
+    modal({ title: img.alt || 'صورة', cls: 'wide', body: `<div class="preview-body"><img src="${img.src}" alt="${esc(img.alt || '')}"></div>` });
+  });
+}
+
+// ═════════ الصور ═════════
+const imgUrl = (id) => `/api/quiz-images/${id}`;
+// تصغير صور الجوال الكبيرة قبل الرفع لتوفير البيانات وتسريع الرفع
+async function compressImage(file) {
+  if (!/^image\/(png|jpe?g|webp)$/.test(file.type) && !/\.(png|jpe?g|webp)$/i.test(file.name)) throw new Error('اختر صورة بصيغة PNG أو JPG أو WEBP.');
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { return file; }
+  const MAX = 1600; const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
+  if (scale === 1 && file.size < 1.5e6) return file; // صورة صغيرة أصلًا (مثل رسم أو مخطط)
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise((res) => c.toBlob((b) => res(b || file), 'image/jpeg', 0.85));
+}
+async function uploadImage(url, file, fields = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  fd.append('file', await compressImage(file), 'image.jpg');
+  return (await api(url, { method: 'POST', body: fd })).id;
+}
+const questionImg = (q) => (q.image ? `<img class="q-img zoomable" src="${imgUrl(q.image)}" alt="صورة السؤال" loading="lazy">` : '');
+const answerThumbs = (ids = [], removable = false) => ids.map((id) => `<div class="ans-thumb">
+  <img class="zoomable" src="${imgUrl(id)}" alt="صورة الحل" loading="lazy">
+  ${removable ? `<button type="button" class="ans-del" data-delimg="${id}" aria-label="حذف الصورة">${icon('x', 15)}</button>` : ''}</div>`).join('');
 
 const fmt = (n) => num(Math.round(Number(n || 0) * 100) / 100);
 const mins = (m) => (m ? `${num(m)} دقيقة` : 'بدون وقت محدد');
@@ -81,6 +112,7 @@ export async function viewQuizEditor({ id, loc }) {
         </div>
       </div>
       <div id="qe-qs" class="qe-qs"></div>
+      <input type="file" id="qe-file" accept="image/png,image/jpeg,image/webp" hidden>
       <div class="qe-add">
         <button type="button" class="btn" data-add="mcq">${icon('mcq', 18)} سؤال اختيار من متعدد</button>
         <button type="button" class="btn" data-add="essay">${icon('essay', 18)} سؤال مقالي</button>
@@ -112,6 +144,10 @@ export async function viewQuizEditor({ id, loc }) {
           <button type="button" class="kebab del" data-act="del" aria-label="حذف السؤال" title="حذف">${icon('trash', 17)}</button>
         </div>
         <textarea class="input ta" data-f="text" rows="2" maxlength="5000" placeholder="اكتب نص السؤال هنا…" aria-label="نص السؤال ${num(i + 1)}">${esc(x.text)}</textarea>
+        ${x.image ? `<div class="qe-img"><img class="zoomable" src="${imgUrl(x.image)}" alt="صورة السؤال ${num(i + 1)}">
+            <div class="qe-img-acts"><button type="button" class="btn sm" data-act="addimg">${icon('refresh', 15)} تغيير الصورة</button>
+            <button type="button" class="btn sm ghost" data-act="rmimg">${icon('trash', 15)} إزالة الصورة</button></div></div>`
+          : `<button type="button" class="btn sm ghost qe-addimg" data-act="addimg">${icon('image', 16)} إضافة صورة للسؤال <span class="muted small">(شكل، رسم بياني، معادلة…)</span></button>`}
         ${x.type === 'mcq' ? `<div class="qe-opts" role="radiogroup" aria-label="الخيارات">
           ${x.options.map((o, k) => `<div class="qe-opt ${x.correct === k ? 'right' : ''}">
             <label class="qe-radio" title="الإجابة الصحيحة"><input type="radio" name="c${i}" data-correct="${k}" ${x.correct === k ? 'checked' : ''} aria-label="اجعل الخيار ${LETTERS[k]} هو الصحيح"><span>${LETTERS[k]}</span></label>
@@ -160,10 +196,22 @@ export async function viewQuizEditor({ id, loc }) {
         if (st.questions.length === 1) return toast('يجب أن يحتوي الاختبار على سؤال واحد على الأقل', 'err');
         st.questions.splice(i, 1); break;
       case 'addopt': x.options.push(''); break;
+      case 'rmimg': delete x.image; break;
+      case 'addimg': imgTarget = i; $('#qe-file').click(); return;
     }
     mark(); render();
     if (b.dataset.act === 'addopt') qsBox.querySelector(`[data-i="${i}"] [data-opt="${x.options.length - 1}"]`)?.focus();
   });
+  let imgTarget = -1;
+  $('#qe-file').onchange = async (e) => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file || imgTarget < 0) return;
+    const card = qsBox.children[imgTarget]; const btn = card?.querySelector('[data-act=addimg]');
+    if (btn) { btn.disabled = true; btn.innerHTML = `${icon('upload', 15)} جارٍ رفع الصورة…`; }
+    try { st.questions[imgTarget].image = await uploadImage('/api/quiz-images', file); mark(); }
+    catch (err) { toast(err.message, 'err'); }
+    render();
+  };
   $$('[data-add]').forEach((b) => b.onclick = () => {
     st.questions.push(b.dataset.add === 'mcq'
       ? { id: uid(), type: 'mcq', text: '', options: ['', '', '', ''], correct: null, points: 1 }
@@ -252,18 +300,45 @@ function renderTaking({ quiz, mine }) {
     <form id="take" class="take" novalidate>${quiz.questions.map((q, i) => `
       <fieldset class="panel tq" id="tq-${esc(q.id)}">
         <legend class="tq-head"><span class="qe-num">${num(i + 1)}</span><span class="tq-type">${q.type === 'mcq' ? 'اختيار من متعدد' : 'سؤال مقالي'}</span><span class="pill">${fmt(q.points)} ${q.points === 1 ? 'درجة' : 'درجات'}</span></legend>
-        <p class="tq-text">${esc(q.text)}</p>
+        <p class="tq-text">${esc(q.text)}</p>${questionImg(q)}
         ${q.type === 'mcq' ? `<div class="tq-opts">${q.options.map((o, k) => `
           <label class="tq-opt"><input type="radio" name="${esc(q.id)}" value="${k}" ${Number(answers[q.id]) === k && answers[q.id] !== undefined ? 'checked' : ''}>
             <span class="tq-letter">${LETTERS[k]}</span><span class="tq-otext">${esc(o)}</span></label>`).join('')}</div>`
-          : `<textarea class="input ta" name="${esc(q.id)}" rows="5" maxlength="20000" placeholder="اكتب إجابتك هنا…" aria-label="إجابة السؤال ${num(i + 1)}">${esc(answers[q.id] || '')}</textarea>`}
+          : `<textarea class="input ta" name="${esc(q.id)}" rows="5" maxlength="20000" placeholder="اكتب إجابتك هنا… أو أرفق صورة لحلّك على الورق" aria-label="إجابة السؤال ${num(i + 1)}">${esc(answers[q.id] || '')}</textarea>
+             <div class="ans-imgs" data-imgs="${esc(q.id)}"></div>`}
       </fieldset>`).join('')}
       <div class="take-end"><button class="btn primary big" type="submit">${icon('send', 20)} تسليم الاختبار</button></div>
     </form></div>`;
 
-  const answeredCount = () => quiz.questions.filter((q) => answers[q.id] !== undefined && answers[q.id] !== '' && String(answers[q.id]).trim() !== '').length;
-  const updateProgress = () => { $('#tb-progress').textContent = `أجبت عن ${num(answeredCount())} من ${num(quiz.questions.length)}`; };
+  const imgs = { ...(mine.images || {}) };
+  const isAnswered = (q) => (answers[q.id] !== undefined && String(answers[q.id]).trim() !== '') || Boolean(imgs[q.id]?.length);
+  const answeredCount = () => quiz.questions.filter(isAnswered).length;
+  const drawImgs = (qid) => {
+    const box = X.main.querySelector(`[data-imgs="${CSS.escape(qid)}"]`); if (!box) return;
+    const list = imgs[qid] || [];
+    box.innerHTML = `${answerThumbs(list, true)}${list.length < 3 ? `<label class="btn sm ans-add">${icon('image', 16)} ${list.length ? 'صورة أخرى' : 'إرفاق صورة للحل'}
+      <input type="file" accept="image/*" data-upimg="${esc(qid)}" hidden></label>` : ''}`;
+    document.getElementById(`tq-${qid}`)?.classList.toggle('done', isAnswered(quiz.questions.find((x) => x.id === qid)));
+    updateProgress();
+  };
+  function updateProgress() { $('#tb-progress').textContent = `أجبت عن ${num(answeredCount())} من ${num(quiz.questions.length)}`; }
   updateProgress();
+  quiz.questions.filter((q) => q.type === 'essay').forEach((q) => drawImgs(q.id));
+  $('#take').addEventListener('change', async (e) => {
+    const inp = e.target.closest('[data-upimg]'); if (!inp) return;
+    const qid = inp.dataset.upimg; const file = inp.files[0]; if (!file) return;
+    inp.closest('label').classList.add('busy');
+    try { const id = await uploadImage(`/api/quizzes/${quiz.id}/answer-images`, file, { questionId: qid }); (imgs[qid] ||= []).push(id); }
+    catch (err) { toast(err.message, 'err'); }
+    drawImgs(qid);
+  });
+  $('#take').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-delimg]'); if (!b) return;
+    e.preventDefault();
+    const id = Number(b.dataset.delimg); const qid = Object.keys(imgs).find((k) => imgs[k].includes(id));
+    try { await api(`/api/quiz-images/${id}`, { method: 'DELETE' }); imgs[qid] = imgs[qid].filter((x) => x !== id); drawImgs(qid); }
+    catch (err) { toast(err.message, 'err'); }
+  });
 
   let saveT = 0;
   const persist = () => {
@@ -275,10 +350,10 @@ function renderTaking({ quiz, mine }) {
     const t = e.target; if (!t.name) return;
     const q = quiz.questions.find((x) => x.id === t.name); if (!q) return;
     answers[q.id] = q.type === 'mcq' ? Number(t.value) : t.value;
-    t.closest('.tq').classList.toggle('done', String(answers[q.id]).trim() !== '');
+    t.closest('.tq').classList.toggle('done', isAnswered(q));
     updateProgress(); persist();
   });
-  quiz.questions.forEach((q) => { if (answers[q.id] !== undefined && String(answers[q.id]).trim() !== '') document.getElementById(`tq-${q.id}`)?.classList.add('done'); });
+  quiz.questions.forEach((q) => { if (isAnswered(q)) document.getElementById(`tq-${q.id}`)?.classList.add('done'); });
 
   async function submit(auto = false) {
     if (submitting) return;
@@ -337,26 +412,26 @@ function renderResult({ quiz, mine }) {
       <a class="btn" href="${backToCat(quiz)}">${icon('arrowR', 18)} العودة</a>
     </div>
     <h2 class="review-title">مراجعة إجاباتك</h2>
-    ${quiz.questions.map((q, i) => reviewQuestion(q, i, mine.answers?.[q.id], mine.perQuestion?.[q.id], reveal)).join('')}
+    ${quiz.questions.map((q, i) => reviewQuestion(q, i, mine.answers?.[q.id], mine.perQuestion?.[q.id], reveal, '', mine.images?.[q.id] || [])).join('')}
   </div>`;
 }
 
-function reviewQuestion(q, i, ans, res, reveal, extra = '') {
-  const answered = ans !== undefined && ans !== null && String(ans).trim() !== '';
+function reviewQuestion(q, i, ans, res, reveal, extra = '', imgList = []) {
+  const answered = (ans !== undefined && ans !== null && String(ans).trim() !== '') || imgList.length > 0;
   let status = '';
   if (q.type === 'mcq' && reveal && res) status = res.correct ? `<span class="pill green">${icon('ok', 13)} صحيحة</span>` : `<span class="pill red">${icon('bad', 13)} خاطئة</span>`;
   const pts = res?.points;
   const ptsTxt = pts === null ? `<span class="pill warn">بانتظار التصحيح</span>` : pts !== undefined ? `<span class="pill">${fmt(pts)} / ${fmt(q.points)}</span>` : `<span class="pill">${fmt(q.points)} درجة</span>`;
   return `<div class="panel tq review">
     <div class="tq-head"><span class="qe-num">${num(i + 1)}</span><span class="tq-type">${q.type === 'mcq' ? 'اختيار من متعدد' : 'سؤال مقالي'}</span>${status}${ptsTxt}</div>
-    <p class="tq-text">${esc(q.text)}</p>
+    <p class="tq-text">${esc(q.text)}</p>${questionImg(q)}
     ${q.type === 'mcq' ? `<div class="tq-opts">${q.options.map((o, k) => {
       const mineSel = answered && Number(ans) === k; const isRight = reveal && q.correct === k;
       return `<div class="tq-opt ro ${mineSel ? 'sel' : ''} ${isRight ? 'right' : ''} ${mineSel && reveal && !isRight ? 'wrong' : ''}">
         <span class="tq-letter">${LETTERS[k]}</span><span class="tq-otext">${esc(o)}</span>
         ${mineSel ? `<span class="tag-sm">إجابتك</span>` : ''}${isRight ? `<span class="tag-sm ok">الصحيحة</span>` : ''}</div>`;
     }).join('')}</div>${!answered ? '<p class="muted small">لم تتم الإجابة عن هذا السؤال.</p>' : ''}`
-      : `<div class="essay-ans">${answered ? esc(ans) : '<span class="muted">لم تتم الإجابة.</span>'}</div>`}
+      : `${ans && String(ans).trim() ? `<div class="essay-ans">${esc(ans)}</div>` : ''}${imgList.length ? `<div class="ans-imgs">${answerThumbs(imgList)}</div>` : ''}${!answered ? '<div class="essay-ans"><span class="muted">لم تتم الإجابة.</span></div>' : ''}`}
     ${extra}</div>`;
 }
 
@@ -388,7 +463,7 @@ async function viewQuizManage(id) {
       ${submissions.length ? `<div class="subs">${submissions.map((s) => `
         <div class="sub-row">
           <span class="av">${esc([...s.name.trim()][0] || '؟')}</span>
-          <div class="sub-main"><b>${esc(s.name)}</b><small><bdi dir="ltr">@${esc(s.username)}</bdi>${s.grade ? ' · ' + X.GRADE_NAMES[s.grade] : ''}${s.submittedAt ? ' · ' + date(s.submittedAt) : ''}${s.late ? ' · <span class="bad-txt">متأخر</span>' : ''}</small></div>
+          <div class="sub-main"><b>${esc(s.name)}</b><small>${X.GRADE_NAMES[s.grade] || ''}${s.submittedAt ? ' · ' + date(s.submittedAt) : ''}${s.late ? ' · <span class="bad-txt">متأخر</span>' : ''}</small></div>
           <div class="sub-score">${s.status !== 'submitted' ? '<span class="pill">يحلّ الآن</span>'
             : s.pending ? `<span class="pill warn">${num(s.pending)} مقالي بانتظار التصحيح</span>` : `<span class="pill green">${fmt(s.score)} / ${fmt(s.max)}</span>`}</div>
           <div class="sub-acts">${s.status === 'submitted' ? `<a class="btn sm ${s.pending ? 'primary' : ''}" href="#/quiz/${quiz.id}/sub/${s.id}">${icon('grade', 15)} ${s.pending ? 'تصحيح' : 'عرض'}</a>` : ''}
@@ -431,7 +506,7 @@ export async function viewGrade(quizId, subId) {
     <div class="panel result-card">
       <div class="ring" style="--p:${pct(s.score, s.max)}"><div><b id="g-score">${fmt(s.score)}</b><span>من ${fmt(s.max)}</span></div></div>
       <div class="rc-main"><h1>${esc(s.name)}</h1>
-        <p><bdi dir="ltr">@${esc(s.username)}</bdi>${s.grade ? ' · ' + X.GRADE_NAMES[s.grade] : ''} · سلّم ${date(s.submittedAt)}${s.late ? ' · <span class="bad-txt">متأخر</span>' : ''}</p>
+        <p>${X.GRADE_NAMES[s.grade] || ''} · سلّم ${date(s.submittedAt)}${s.late ? ' · <span class="bad-txt">متأخر</span>' : ''}</p>
         <small class="muted">الأسئلة الاختيارية: ${fmt(s.auto)} درجة (تصحيح تلقائي)${essays.length ? ` · الأسئلة المقالية: ${num(essays.length)}` : ''}</small></div>
       <a class="btn" href="#/quiz/${quiz.id}">${icon('arrowR', 18)} التسليمات</a>
     </div>
@@ -439,9 +514,9 @@ export async function viewGrade(quizId, subId) {
       ${quiz.questions.map((q, i) => reviewQuestion(q, i, s.answers[q.id], s.perQuestion[q.id], true,
         q.type === 'essay' ? `<div class="grade-row"><label for="g-${esc(q.id)}">${icon('grade', 16)} الدرجة</label>
           <input class="input" id="g-${esc(q.id)}" data-q="${esc(q.id)}" type="number" min="0" max="${q.points}" step="0.25" inputmode="decimal"
-            value="${s.essayScores[q.id] ?? (s.answers[q.id] && String(s.answers[q.id]).trim() ? '' : 0)}" placeholder="٠ – ${fmt(q.points)}">
+            value="${s.essayScores[q.id] ?? ((s.answers[q.id] && String(s.answers[q.id]).trim()) || s.images[q.id]?.length ? '' : 0)}" placeholder="٠ – ${fmt(q.points)}">
           <span class="muted">من ${fmt(q.points)}</span>
-          <button type="button" class="btn sm ghost" data-full="${esc(q.id)}" data-max="${q.points}">الدرجة كاملة</button></div>` : '')).join('')}
+          <button type="button" class="btn sm ghost" data-full="${esc(q.id)}" data-max="${q.points}">الدرجة كاملة</button></div>` : '', s.images[q.id] || [])).join('')}
       <div class="panel"><div class="field"><label for="g-fb">ملاحظة للطالب <span class="muted small">(اختياري — يراها في نتيجته)</span></label>
         <textarea class="input ta" id="g-fb" rows="3" maxlength="3000" placeholder="مثال: أحسنت، راجع خطوات الحل في السؤال الثاني">${esc(s.feedback)}</textarea></div>
         <div class="form-error" id="g-err"></div>

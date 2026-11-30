@@ -109,20 +109,21 @@ function viewLogin(params) {
           <button type="button" role="tab" data-tab="register">إنشاء حساب جديد</button>
         </div>
         <form id="stu-login" class="stack-form">
-          <div class="field"><label for="sl-u">اسم المستخدم</label><input class="input ltr" id="sl-u" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+          <div class="field"><label for="sl-g">الصف</label><select class="input" id="sl-g" required>
+            <option value="" disabled selected>اختر صفك</option>${Object.entries(GRADE_NAMES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+          <div class="field"><label for="sl-n">الاسم الكامل <span class="muted small">(كما كتبته عند التسجيل)</span></label><input class="input" id="sl-n" autocomplete="name" required placeholder="مثال: أحمد محمد العتيبي"></div>
           <div class="field"><label for="sl-p">كلمة المرور</label><input class="input" id="sl-p" type="password" autocomplete="current-password" required></div>
           <div class="form-error" role="alert"></div>
           <button class="btn green" type="submit">${icon('key', 18)} دخول</button>
           <p class="muted small">ليس لديك حساب؟ <a href="#" data-go="register">أنشئ حسابًا الآن</a></p>
         </form>
         <form id="stu-reg" class="stack-form" hidden>
-          <div class="field"><label for="sr-n">الاسم الكامل</label><input class="input" id="sr-n" autocomplete="name" required minlength="3" maxlength="60" placeholder="مثال: أحمد محمد العتيبي"></div>
-          <div class="field"><label for="sr-u">اسم المستخدم <span class="muted small">(أحرف إنجليزية وأرقام)</span></label>
-            <input class="input ltr" id="sr-u" autocomplete="username" autocapitalize="none" spellcheck="false" required pattern="[A-Za-z0-9_.]{3,30}" placeholder="ahmed_2010"></div>
+          <div class="field"><label for="sr-n">اسمك الحقيقي الكامل <span class="muted small">(الاسم الثلاثي على الأقل)</span></label><input class="input" id="sr-n" autocomplete="name" required maxlength="80" placeholder="مثال: أحمد محمد العتيبي"></div>
           <div class="field"><label for="sr-g">الصف</label><select class="input" id="sr-g" required>
             <option value="" disabled selected>اختر صفك</option>${Object.entries(GRADE_NAMES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
           <div class="field"><label for="sr-p">كلمة المرور <span class="muted small">(٦ أحرف على الأقل)</span></label><input class="input" id="sr-p" type="password" autocomplete="new-password" minlength="6" required></div>
           <div class="field"><label for="sr-p2">تأكيد كلمة المرور</label><input class="input" id="sr-p2" type="password" autocomplete="new-password" minlength="6" required></div>
+          <p class="muted small hint">${icon('info', 14)} ستسجّل الدخول لاحقًا باسمك وصفّك وكلمة المرور، فاحفظها جيدًا.</p>
           <div class="form-error" role="alert"></div>
           <button class="btn green" type="submit">${icon('check', 18)} إنشاء الحساب والدخول</button>
           <p class="muted small">لديك حساب؟ <a href="#" data-go="login">سجّل الدخول</a></p>
@@ -148,7 +149,7 @@ function viewLogin(params) {
     if (which === 'student') {
       $$('.tabs [data-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); });
       $('#stu-login').hidden = tab !== 'login'; $('#stu-reg').hidden = tab !== 'register';
-      setTimeout(() => (tab === 'login' ? $('#sl-u') : $('#sr-n')).focus(), 30);
+      setTimeout(() => (tab === 'login' ? $('#sl-g') : $('#sr-n')).focus(), 30);
     } else if (which === 'teacher') setTimeout(() => $('#pw').focus(), 30);
   };
   $('#stu').onclick = () => open('student');
@@ -165,12 +166,14 @@ function viewLogin(params) {
     try { await fn(); } catch (err) { errEl.textContent = err.message; btn.disabled = false; }
   };
   submit($('#stu-login'), async () => {
-    const r = await api('/api/students/login', { method: 'POST', body: { username: $('#sl-u').value, password: $('#sl-p').value } });
+    if (!$('#sl-g').value) throw new Error('يرجى اختيار الصف.');
+    const r = await api('/api/students/login', { method: 'POST', body: { grade: $('#sl-g').value, name: $('#sl-n').value, password: $('#sl-p').value } });
     state.role = 'student'; state.name = r.name; toast(`أهلًا ${r.name}`); go('#/home');
   });
   submit($('#stu-reg'), async () => {
     if ($('#sr-p').value !== $('#sr-p2').value) throw new Error('كلمتا المرور غير متطابقتين.');
-    const r = await api('/api/students/register', { method: 'POST', body: { name: $('#sr-n').value, username: $('#sr-u').value, grade: $('#sr-g').value, password: $('#sr-p').value } });
+    if (!$('#sr-g').value) throw new Error('يرجى اختيار الصف.');
+    const r = await api('/api/students/register', { method: 'POST', body: { name: $('#sr-n').value, grade: $('#sr-g').value, password: $('#sr-p').value } });
     state.role = 'student'; state.name = r.name; toast('تم إنشاء حسابك بنجاح 🎉'); go('#/home');
   });
   submit($('#pw-form'), async () => {
@@ -620,7 +623,8 @@ async function viewDashboard() {
           <a class="btn sm" href="${href('s', s.id, 'sem-1')}">الفصل الأول</a><a class="btn sm" href="${href('s', s.id, 'sem-2')}">الفصل الثاني</a></div>`).join('')}
       </div></div>
       <div class="panel" id="students-panel"><h2>${icon('users', 20)} حسابات الطلاب <span class="pill" id="st-count">…</span></h2>
-        <div class="st-tools"><input class="input" id="st-q" type="search" placeholder="ابحث باسم الطالب أو اسم المستخدم…" aria-label="بحث في الطلاب"></div>
+        <div class="st-tools"><input class="input" id="st-q" type="search" placeholder="ابحث باسم الطالب…" aria-label="بحث في الطلاب">
+          <select class="input" id="st-g" aria-label="تصفية حسب الصف" style="max-width:150px"><option value="">كل الصفوف</option>${Object.entries(GRADE_NAMES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
         <div class="st-list" id="st-list"><div class="skeleton" style="height:120px"></div></div></div>
       </div>
       <div class="dash-col">
@@ -666,16 +670,16 @@ async function loadStudents() {
   try { list = (await api('/api/students')).students; } catch (e) { $('#st-list').innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
   $('#st-count').textContent = num(list.length);
   const draw = () => {
-    const q = $('#st-q').value.trim().toLowerCase();
-    const rows = q ? list.filter((x) => x.name.toLowerCase().includes(q) || x.username.includes(q)) : list;
+    const q = $('#st-q').value.trim().toLowerCase(); const gf = $('#st-g').value;
+    const rows = (q ? list.filter((x) => x.name.toLowerCase().includes(q)) : list).filter((x) => !gf || x.grade === gf);
     $('#st-list').innerHTML = rows.length ? rows.map((x) => `<div class="st-row">
         <span class="av">${esc([...x.name.trim()][0] || '؟')}</span>
-        <div><b>${esc(x.name)}</b><small><bdi dir="ltr">@${esc(x.username)}</bdi>${x.grade ? ' · ' + GRADE_NAMES[x.grade] : ''} · انضم ${date(x.createdAt)}</small></div>
+        <div><b>${esc(x.name)}</b><small>${GRADE_NAMES[x.grade] || ''} · انضم ${date(x.createdAt)}${x.lastLogin ? ' · آخر دخول ' + date(x.lastLogin) : ''}</small></div>
         <div class="acts"><button class="kebab" data-reset="${x.id}" title="تعيين كلمة مرور جديدة" aria-label="تعيين كلمة مرور جديدة لـ ${esc(x.name)}">${icon('key', 17)}</button>
           <button class="kebab del" data-sdel="${x.id}" title="حذف الحساب" aria-label="حذف حساب ${esc(x.name)}">${icon('trash', 17)}</button></div></div>`).join('')
       : `<p class="muted">${list.length ? 'لا توجد نتائج مطابقة.' : 'لم يسجّل أي طالب بعد. يستطيع الطلاب إنشاء حساباتهم من صفحة الدخول.'}</p>`;
   };
-  $('#st-q').oninput = draw; draw();
+  $('#st-q').oninput = draw; $('#st-g').onchange = draw; draw();
   $('#st-list').onclick = async (e) => {
     const r = e.target.closest('[data-reset]'); const d = e.target.closest('[data-sdel]');
     if (r) {

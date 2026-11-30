@@ -34,8 +34,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS students (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL,
-    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    grade         TEXT,
+    name_key      TEXT NOT NULL DEFAULT '',
+    grade         TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     token_version INTEGER NOT NULL DEFAULT 1,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
@@ -70,7 +70,44 @@ db.exec(`
     graded_at    TEXT,
     UNIQUE (quiz_id, student_id)
   );
+  CREATE TABLE IF NOT EXISTS quiz_images (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL CHECK (kind IN ('question','answer')),
+    quiz_id      INTEGER,
+    student_id   INTEGER,
+    question_id  TEXT,
+    storage_key  TEXT NOT NULL,
+    mime         TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_qimg_owner ON quiz_images(quiz_id, student_id, question_id);
 `);
+
+// ترحيل: حذف عمود اسم المستخدم من قواعد البيانات القديمة مع الإبقاء على الحسابات والتسليمات
+if (db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'username')) {
+  db.exec(`
+    PRAGMA foreign_keys = OFF;
+    BEGIN;
+    CREATE TABLE students_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, name_key TEXT NOT NULL DEFAULT '', grade TEXT NOT NULL,
+      password_hash TEXT NOT NULL, token_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), last_login TEXT);
+    INSERT INTO students_new (id, name, grade, password_hash, token_version, created_at, last_login)
+      SELECT id, name, COALESCE(grade, 'grade-1'), password_hash, token_version, created_at, last_login FROM students;
+    DROP TABLE students;
+    ALTER TABLE students_new RENAME TO students;
+    COMMIT;
+    PRAGMA foreign_keys = ON;
+  `);
+  console.log('• تم ترحيل جدول الطلاب: الدخول الآن بالاسم والصف بدل اسم المستخدم.');
+}
+{
+  const { nameKey } = require('./names');
+  const upd = db.prepare('UPDATE students SET name_key = ? WHERE id = ?');
+  for (const r of db.prepare(`SELECT id, name FROM students WHERE name_key = ''`).all()) upd.run(nameKey(r.name), r.id);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_students_key ON students(name_key, grade)');
+}
 
 const getSetting = (k) => db.prepare('SELECT value FROM settings WHERE key = ?').get(k)?.value;
 const setSetting = (k, v) =>

@@ -1,5 +1,8 @@
 // الاختبارات الإلكترونية: أسئلة اختيار من متعدد (تصحيح تلقائي) وأسئلة مقالية (يصححها المعلم)
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const multer = require('multer');
 const S = require('./structure');
 const D = require('./db');
 const A = require('./auth');
@@ -7,7 +10,54 @@ const A = require('./auth');
 const LATE_GRACE_SEC = 120;
 const ar = (n) => Number(n).toLocaleString('ar-SA'); // مهلة إضافية بعد انتهاء الوقت قبل اعتبار التسليم متأخرًا
 
+const IMG_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const MAX_ANSWER_IMAGES = 3;
+
+function imageExt(file) {
+  const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(12); fs.readSync(fd, b, 0, 12, 0); fs.closeSync(fd);
+  const hex = b.toString('hex');
+  if (hex.startsWith('89504e47')) return 'png';
+  if (hex.startsWith('ffd8ff')) return 'jpg';
+  if (b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP') return 'webp';
+  return null;
+}
+
 module.exports = function registerQuizzes(app, { HttpError, wrap }) {
+  const upload = multer({
+    storage: multer.diskStorage({ destination: D.TMP_DIR, filename: (req, file, cb) => cb(null, crypto.randomUUID()) }),
+    limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 5 },
+  });
+  // حفظ صورة مرفوعة بعد التحقق من أنها صورة فعلًا
+  function storeImage(req, meta) {
+    const tmp = req.file?.path;
+    try {
+      if (!req.file) throw new HttpError(400, 'لم يتم إرسال صورة.');
+      const ext = imageExt(tmp);
+      if (!ext) throw new HttpError(415, 'الملف ليس صورة مدعومة (PNG أو JPG أو WEBP).');
+      const key = `img-${crypto.randomUUID()}.${ext}`;
+      fs.renameSync(tmp, path.join(D.FILES_DIR, key));
+      const r = D.db.prepare(`INSERT INTO quiz_images (kind, quiz_id, student_id, question_id, storage_key, mime, size) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(meta.kind, meta.quizId ?? null, meta.studentId ?? null, meta.questionId ?? null, key, IMG_MIME[ext], req.file.size);
+      return Number(r.lastInsertRowid);
+    } catch (e) { if (tmp) fs.rm(tmp, { force: true }, () => {}); throw e; }
+  }
+  function removeImages(rows) {
+    const del = D.db.prepare('DELETE FROM quiz_images WHERE id = ?');
+    for (const r of rows) { del.run(r.id); fs.rm(path.join(D.FILES_DIR, r.storage_key), { force: true }, () => {}); }
+  }
+  // صور الأسئلة غير المستخدمة في أي اختبار (بعد يوم من رفعها، تحسبًا لمحرر لم يُحفظ بعد)
+  function cleanupQuestionImages() {
+    const used = new Set();
+    for (const q of D.db.prepare('SELECT questions FROM quizzes').all()) for (const x of json(q.questions, [])) if (x.image) used.add(x.image);
+    removeImages(D.db.prepare(`SELECT * FROM quiz_images WHERE kind = 'question' AND created_at < datetime('now', '-1 day')`).all().filter((r) => !used.has(r.id)));
+  }
+  const answerImages = (quizId, studentId) => {
+    const out = {};
+    for (const r of D.db.prepare(`SELECT id, question_id FROM quiz_images WHERE kind = 'answer' AND quiz_id = ? AND student_id = ? ORDER BY id`).all(quizId, studentId))
+      (out[r.question_id] ||= []).push(r.id);
+    return out;
+  };
+
   const T = A.requireTeacher;
   const U = A.requireUser;
   const json = (s, fallback) => { try { return JSON.parse(s); } catch { return fallback; } };
@@ -50,6 +100,11 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
       if (seen.has(id)) id = crypto.randomUUID();
       seen.add(id);
       const out = { id, type, text, points: Math.round(points * 2) / 2 };
+      if (q.image) {
+        const img = D.db.prepare(`SELECT id FROM quiz_images WHERE id = ? AND kind = 'question'`).get(Number(q.image));
+        if (!img) throw new HttpError(400, `صورة السؤال ${n} غير موجودة، أعد رفعها.`);
+        out.image = img.id;
+      }
       if (type === 'mcq') {
         const options = (Array.isArray(q.options) ? q.options : []).map((o) => String(o ?? '').trim());
         if (options.length < 2 || options.length > 8) throw new HttpError(400, `السؤال ${n}: يجب أن يحتوي على خيارين إلى ثمانية خيارات.`);
@@ -75,6 +130,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   // حساب الدرجة: الاختياري تلقائيًا، والمقالي من تصحيح المعلم
   function grade(quiz, sub) {
     const answers = json(sub.answers, {});
+    const imgs = answerImages(quiz.id, sub.student_id);
     const essays = json(sub.essay_scores, {});
     let score = 0; let auto = 0; let pending = 0;
     const perQuestion = {};
@@ -85,7 +141,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
         const pts = ok ? q.points : 0;
         score += pts; auto += pts; perQuestion[q.id] = { points: pts, correct: ok };
       } else {
-        const answered = typeof a === 'string' && a.trim() !== '';
+        const answered = (typeof a === 'string' && a.trim() !== '') || Boolean(imgs[q.id]?.length);
         if (essays[q.id] !== undefined && essays[q.id] !== null) { score += essays[q.id]; perQuestion[q.id] = { points: essays[q.id] }; }
         else if (!answered) perQuestion[q.id] = { points: 0 }; // سؤال مقالي متروك = صفر دون حاجة لتصحيح
         else { pending++; perQuestion[q.id] = { points: null }; }
@@ -107,11 +163,11 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     const base = {
       id: quiz.id, title: quiz.title, description: quiz.description, timeLimit: quiz.time_limit,
       section: quiz.section, semester: quiz.semester, category: quiz.category, max: maxScore(quiz), count: quiz.questions.length,
-      questions: quiz.questions.map((q) => ({ id: q.id, type: q.type, text: q.text, points: q.points, options: q.options, ...(reveal && q.type === 'mcq' ? { correct: q.correct } : {}) })),
+      questions: quiz.questions.map((q) => ({ id: q.id, type: q.type, text: q.text, points: q.points, options: q.options, image: q.image, ...(reveal && q.type === 'mcq' ? { correct: q.correct } : {}) })),
     };
     let mine = null;
     if (sub) {
-      mine = { status: sub.status, startedAt: sub.started_at, submittedAt: sub.submitted_at, late: Boolean(sub.late), ...deadlineInfo(quiz, sub) };
+      mine = { images: answerImages(quiz.id, sub.student_id), status: sub.status, startedAt: sub.started_at, submittedAt: sub.submitted_at, late: Boolean(sub.late), ...deadlineInfo(quiz, sub) };
       if (submitted) {
         const g = grade(quiz, sub);
         Object.assign(mine, { answers: json(sub.answers, {}), score: g.score, auto: g.auto, max: g.max, pending: g.pending, feedback: sub.feedback || '' });
@@ -169,6 +225,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     const r = D.db.prepare(`INSERT INTO quizzes (section, semester, category, title, description, time_limit, published, show_answers, questions)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(loc.section, loc.semester, loc.category, q.title, q.description, q.timeLimit, q.published, q.showAnswers, JSON.stringify(q.questions));
+    linkImages(Number(r.lastInsertRowid), q.questions);
     res.status(201).json({ quiz: teacherQuizView(getQuiz(Number(r.lastInsertRowid))) });
   }));
 
@@ -177,8 +234,14 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     const q = readQuiz(req.body);
     D.db.prepare(`UPDATE quizzes SET title = ?, description = ?, time_limit = ?, published = ?, show_answers = ?, questions = ?, updated_at = datetime('now') WHERE id = ?`)
       .run(q.title, q.description, q.timeLimit, q.published, q.showAnswers, JSON.stringify(q.questions), old.id);
+    linkImages(old.id, q.questions); cleanupQuestionImages();
     res.json({ quiz: teacherQuizView(getQuiz(old.id)) });
   }));
+
+  function linkImages(quizId, questions) {
+    const upd = D.db.prepare(`UPDATE quiz_images SET quiz_id = ? WHERE id = ? AND kind = 'question'`);
+    for (const q of questions) if (q.image) upd.run(quizId, q.image);
+  }
 
   app.patch('/api/quizzes/:id/publish', T, wrap((req, res) => {
     const q = getQuiz(req.params.id);
@@ -189,32 +252,34 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   app.delete('/api/quizzes/:id', T, wrap((req, res) => {
     const q = getQuiz(req.params.id);
     D.db.prepare('DELETE FROM quizzes WHERE id = ?').run(q.id);
+    removeImages(D.db.prepare(`SELECT * FROM quiz_images WHERE kind = 'answer' AND quiz_id = ?`).all(q.id));
+    cleanupQuestionImages();
     res.json({ ok: true });
   }));
 
   app.get('/api/quizzes/:id/submissions', T, wrap((req, res) => {
     const quiz = getQuiz(req.params.id);
-    const rows = D.db.prepare(`SELECT s.*, st.name, st.username, st.grade FROM submissions s JOIN students st ON st.id = s.student_id
+    const rows = D.db.prepare(`SELECT s.*, st.name, st.grade FROM submissions s JOIN students st ON st.id = s.student_id
                                WHERE s.quiz_id = ? ORDER BY s.submitted_at IS NULL, s.submitted_at DESC`).all(quiz.id);
     res.json({
       quiz: teacherQuizView(quiz),
       submissions: rows.map((s) => {
         const g = grade(quiz, s);
-        return { id: s.id, name: s.name, username: s.username, grade: s.grade, status: s.status, late: Boolean(s.late),
+        return { id: s.id, name: s.name, grade: s.grade, status: s.status, late: Boolean(s.late),
           startedAt: s.started_at, submittedAt: s.submitted_at, score: g.score, max: g.max, pending: g.pending };
       }),
     });
   }));
 
   app.get('/api/submissions/:id', T, wrap((req, res) => {
-    const s = D.db.prepare(`SELECT s.*, st.name, st.username, st.grade FROM submissions s JOIN students st ON st.id = s.student_id WHERE s.id = ?`).get(Number(req.params.id));
+    const s = D.db.prepare(`SELECT s.*, st.name, st.grade FROM submissions s JOIN students st ON st.id = s.student_id WHERE s.id = ?`).get(Number(req.params.id));
     if (!s) throw new HttpError(404, 'التسليم غير موجود.');
     const quiz = getQuiz(s.quiz_id);
     const g = grade(quiz, s);
     res.json({
       quiz: teacherQuizView(quiz),
-      submission: { id: s.id, name: s.name, username: s.username, grade: s.grade, status: s.status, late: Boolean(s.late),
-        startedAt: s.started_at, submittedAt: s.submitted_at, answers: json(s.answers, {}), essayScores: json(s.essay_scores, {}),
+      submission: { id: s.id, name: s.name, grade: s.grade, status: s.status, late: Boolean(s.late),
+        startedAt: s.started_at, submittedAt: s.submitted_at, answers: json(s.answers, {}), essayScores: json(s.essay_scores, {}), images: answerImages(quiz.id, s.student_id),
         feedback: s.feedback || '', ...g },
     });
   }));
@@ -239,8 +304,10 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
 
   // السماح للطالب بإعادة الاختبار
   app.delete('/api/submissions/:id', T, wrap((req, res) => {
-    const r = D.db.prepare('DELETE FROM submissions WHERE id = ?').run(Number(req.params.id));
-    if (!r.changes) throw new HttpError(404, 'التسليم غير موجود.');
+    const sub = D.db.prepare('SELECT * FROM submissions WHERE id = ?').get(Number(req.params.id));
+    if (!sub) throw new HttpError(404, 'التسليم غير موجود.');
+    D.db.prepare('DELETE FROM submissions WHERE id = ?').run(sub.id);
+    removeImages(D.db.prepare(`SELECT * FROM quiz_images WHERE kind = 'answer' AND quiz_id = ? AND student_id = ?`).all(sub.quiz_id, sub.student_id));
     res.json({ ok: true });
   }));
 
@@ -289,6 +356,49 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     D.db.prepare(`UPDATE submissions SET answers = ?, status = 'submitted', submitted_at = ?, late = ? WHERE id = ?`)
       .run(JSON.stringify(cleanAnswers(quiz, req.body?.answers)), now(), late, sub.id);
     res.json(studentQuizView(quiz, studentSub(req, quiz)));
+  }));
+
+  // ───── الصور ─────
+  app.post('/api/quiz-images', T, upload.single('file'), wrap((req, res) => {
+    res.status(201).json({ id: storeImage(req, { kind: 'question' }) });
+  }));
+
+  app.post('/api/quizzes/:id/answer-images', requireStudent, upload.single('file'), wrap((req, res) => {
+    try {
+      const quiz = publishedQuiz(req.params.id);
+      const sub = studentSub(req, quiz);
+      if (!sub || sub.status !== 'in_progress') throw new HttpError(409, 'لا يمكن إرفاق صور بعد التسليم.');
+      const q = quiz.questions.find((x) => x.id === String(req.body?.questionId || ''));
+      if (!q || q.type !== 'essay') throw new HttpError(400, 'يمكن إرفاق الصور في الأسئلة المقالية فقط.');
+      if ((answerImages(quiz.id, sub.student_id)[q.id] || []).length >= MAX_ANSWER_IMAGES)
+        throw new HttpError(400, `الحد الأقصى ${MAX_ANSWER_IMAGES} صور لكل سؤال.`);
+      res.status(201).json({ id: storeImage(req, { kind: 'answer', quizId: quiz.id, studentId: sub.student_id, questionId: q.id }) });
+    } catch (e) { if (req.file?.path) fs.rm(req.file.path, { force: true }, () => {}); throw e; }
+  }));
+
+  app.delete('/api/quiz-images/:id', U, wrap((req, res) => {
+    const img = D.db.prepare('SELECT * FROM quiz_images WHERE id = ?').get(Number(req.params.id));
+    if (!img) throw new HttpError(404, 'الصورة غير موجودة.');
+    if (req.session.role === 'student') {
+      const sub = img.kind === 'answer' && img.student_id === req.session.student.id
+        && D.db.prepare('SELECT status FROM submissions WHERE quiz_id = ? AND student_id = ?').get(img.quiz_id, img.student_id);
+      if (!sub || sub.status !== 'in_progress') throw new HttpError(403, 'لا يمكن حذف هذه الصورة.');
+    } else if (img.kind !== 'question') throw new HttpError(403, 'لا يمكن حذف صور إجابات الطلاب.');
+    if (img.kind === 'question') { res.json({ ok: true }); return; } // تُحذف لاحقًا إذا لم تعد مستخدمة
+    removeImages([img]);
+    res.json({ ok: true });
+  }));
+
+  app.get('/api/quiz-images/:id', U, wrap((req, res) => {
+    const img = D.db.prepare('SELECT * FROM quiz_images WHERE id = ?').get(Number(req.params.id));
+    if (!img) throw new HttpError(404, 'الصورة غير موجودة.');
+    if (req.session.role === 'student') {
+      const ok = img.kind === 'answer' ? img.student_id === req.session.student.id
+        : Boolean(img.quiz_id && D.db.prepare('SELECT 1 FROM quizzes WHERE id = ? AND published = 1').get(img.quiz_id));
+      if (!ok) throw new HttpError(404, 'الصورة غير موجودة.');
+    }
+    res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, max-age=86400', 'Content-Disposition': 'inline' });
+    res.sendFile(path.join(D.FILES_DIR, img.storage_key));
   }));
 
   // أعداد الاختبارات لكل تصنيف (لعرضها على البطاقات)

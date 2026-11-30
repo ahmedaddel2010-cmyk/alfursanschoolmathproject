@@ -78,39 +78,43 @@ app.get('/api/me', (req, res) => {
   const s = A.readSession(req);
   if (!s) return res.json({ role: 'guest' });
   if (s.role === 'teacher') return res.json({ role: 'teacher', name: 'المعلم' });
-  res.json({ role: 'student', name: s.student.name, username: s.student.username, grade: s.student.grade });
+  res.json({ role: 'student', name: s.student.name, grade: s.student.grade });
 });
 
-// ───────── حسابات الطلاب ─────────
+// ───────── حسابات الطلاب (الاسم الحقيقي + الصف + كلمة المرور) ─────────
+const N = require('./src/names');
 const GRADES = ['grade-1', 'grade-2', 'grade-3'];
-function readStudentInput(body, { requirePassword = true } = {}) {
-  const name = String(body?.name || '').replace(/\s+/g, ' ').trim();
-  const username = String(body?.username || '').trim().toLowerCase();
-  const password = String(body?.password || '');
-  const grade = body?.grade ? String(body.grade) : null;
-  if (name.length < 3 || name.length > 60) throw new HttpError(400, 'يرجى كتابة الاسم الكامل (من ٣ إلى ٦٠ حرفًا).');
-  if (!/^[a-z0-9_.]{3,30}$/.test(username)) throw new HttpError(400, 'اسم المستخدم يجب أن يكون من ٣ إلى ٣٠ حرفًا إنجليزيًا أو رقمًا (مثل: ahmed_2010).');
-  if (requirePassword && password.length < 6) throw new HttpError(400, 'كلمة المرور يجب أن تكون ٦ أحرف على الأقل.');
-  if (grade && !GRADES.includes(grade)) throw new HttpError(400, 'الصف غير صالح.');
-  return { name, username, password, grade };
+function readGrade(raw) {
+  const grade = String(raw || '');
+  if (!GRADES.includes(grade)) throw new HttpError(400, 'يرجى اختيار الصف.');
+  return grade;
 }
-const publicStudent = (st) => ({ id: st.id, name: st.name, username: st.username, grade: st.grade, createdAt: st.created_at, lastLogin: st.last_login });
+const publicStudent = (st) => ({ id: st.id, name: st.name, grade: st.grade, createdAt: st.created_at, lastLogin: st.last_login });
 
 app.post('/api/students/register', A.loginRateLimit, wrap((req, res) => {
-  const { name, username, password, grade } = readStudentInput(req.body);
-  if (D.db.prepare('SELECT 1 FROM students WHERE username = ?').get(username)) throw new HttpError(409, 'اسم المستخدم مستخدم من قبل. اختر اسمًا آخر.');
-  const r = D.db.prepare(`INSERT INTO students (name, username, grade, password_hash, last_login) VALUES (?, ?, ?, ?, datetime('now'))`)
-    .run(name, username, grade, bcrypt.hashSync(password, 10));
+  const name = N.cleanName(req.body?.name);
+  const problem = N.nameProblem(name);
+  if (problem) throw new HttpError(400, problem);
+  const grade = readGrade(req.body?.grade);
+  const password = String(req.body?.password || '');
+  if (password.length < 6) throw new HttpError(400, 'كلمة المرور يجب أن تكون ٦ أحرف على الأقل.');
+  const key = N.nameKey(name);
+  if (D.db.prepare('SELECT 1 FROM students WHERE name_key = ? AND grade = ?').get(key, grade))
+    throw new HttpError(409, 'يوجد حساب بهذا الاسم في هذا الصف. إذا كان حسابك فسجّل الدخول، وإلا فاكتب اسمك الرباعي.');
+  const r = D.db.prepare(`INSERT INTO students (name, name_key, grade, password_hash, last_login) VALUES (?, ?, ?, ?, datetime('now'))`)
+    .run(name, key, grade, bcrypt.hashSync(password, 10));
   const st = D.db.prepare('SELECT * FROM students WHERE id = ?').get(Number(r.lastInsertRowid));
   A.issueSession(res, req, st);
   res.status(201).json({ ok: true, role: 'student', name: st.name });
 }));
 
 app.post('/api/students/login', A.loginRateLimit, wrap((req, res) => {
-  const username = String(req.body?.username || '').trim().toLowerCase();
-  const st = D.db.prepare('SELECT * FROM students WHERE username = ?').get(username);
-  if (!st || !bcrypt.compareSync(String(req.body?.password || ''), st.password_hash))
-    throw new HttpError(401, 'اسم المستخدم أو كلمة المرور غير صحيحة.');
+  const grade = String(req.body?.grade || '');
+  const key = N.nameKey(req.body?.name);
+  const pw = String(req.body?.password || '');
+  const st = D.db.prepare('SELECT * FROM students WHERE name_key = ? AND grade = ?').all(key, grade)
+    .find((x) => bcrypt.compareSync(pw, x.password_hash));
+  if (!st) throw new HttpError(401, 'الاسم أو الصف أو كلمة المرور غير صحيحة.');
   req.resetLoginAttempts();
   D.db.prepare(`UPDATE students SET last_login = datetime('now') WHERE id = ?`).run(st.id);
   A.issueSession(res, req, st);
