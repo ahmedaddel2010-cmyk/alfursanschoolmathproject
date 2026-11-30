@@ -7,8 +7,8 @@ const MATH_CATEGORIES = [
   { id: 'notebook', title: 'بديل دفتر', icon: 'notebook', desc: 'أوراق بديلة عن الدفتر' },
   { id: 'worksheets', title: 'أوراق عمل', icon: 'sheets', desc: 'أوراق عمل وتمارين' },
   { id: 'interactive', title: 'دروس تفاعلية', icon: 'interactive', desc: 'عروض ودروس تفاعلية' },
-  { id: 'exams', title: 'اختبارات', icon: 'exam', desc: 'الاختبارات النهائية' },
-  { id: 'quizzes', title: 'اختبارات فترية وقصيرة', icon: 'quiz', desc: 'اختبارات قصيرة ودورية' },
+  { id: 'exams', title: 'اختبارات', icon: 'exam', desc: 'الاختبارات النهائية', quizzes: true },
+  { id: 'quizzes', title: 'اختبارات فترية وقصيرة', icon: 'quiz', desc: 'اختبارات قصيرة ودورية', quizzes: true },
   { id: 'library', title: 'مكتبة الرياضيات', icon: 'library', desc: 'مراجع وكتب إثرائية' },
   { id: 'summaries', title: 'ملخصات المنهج', icon: 'summary', desc: 'ملخصات مركزة للمنهج' },
 ];
@@ -50,4 +50,6 @@ function isValidLocation(section, semester, category) {
   return Boolean(findSection(section) && findSemester(semester) && findCategory(section, category));
 }
 
-module.exports = { SECTIONS, SEMESTERS, findSection, findSemester, findCategory, isValidLocation };
+function allowsQuizzes(section, category) { return Boolean(findCategory(section, category)?.quizzes); }
+
+module.exports = { allowsQuizzes, SECTIONS, SEMESTERS, findSection, findSemester, findCategory, isValidLocation };

@@ -2,6 +2,7 @@
 import { icon } from './icons.js';
 import { $, $$, esc, fname, api, num, size, date, fileTypeBadge, isImage, toast, modal, confirmDialog, promptDialog, popMenu } from './ui.js';
 import * as Up from './upload.js';
+import { initQuiz, quizPanel, viewQuizEditor, viewQuiz, viewGrade } from './quiz.js';
 
 const state = { sections: [], semesters: [], role: 'guest', name: '', counts: [] };
 const main = $('#main');
@@ -249,7 +250,12 @@ async function viewSemester(sId, mId) {
         <div class="c-foot"><span class="pill" data-count="${c.id}">…</span><span class="go">${icon('chevL', 16)}</span></div>
       </a>`).join('')}</div></div>`;
   await loadCounts();
-  $$('[data-count]').forEach((el) => { el.innerHTML = `${num(countFor({ section: s.id, semester: m.id, category: el.dataset.count }))} ملف`; });
+  let qc = [];
+  try { qc = (await api('/api/quiz-counts')).counts; } catch {}
+  $$('[data-count]').forEach((el) => {
+    const q = qc.find((x) => x.section === s.id && x.semester === m.id && x.category === el.dataset.count)?.quizzes || 0;
+    el.innerHTML = `${num(countFor({ section: s.id, semester: m.id, category: el.dataset.count }))} ملف${q ? ` · ${num(q)} اختبار` : ''}`;
+  });
 }
 
 // ═════════ متصفح الملفات ═════════
@@ -326,6 +332,7 @@ async function viewBrowser(sId, mId, cId, folderId) {
   main.innerHTML = `<div class="container">
     ${crumbs(trail)}
     ${pageHead({ ic: data.folder ? 'folderOpen' : c.icon, title: here, desc: `${s.title} · ${m.title}`, back: parentHref })}
+    ${c.quizzes && !folderId ? '<div id="quiz-box"></div><h2 class="files-title">الملفات والمجلدات</h2>' : ''}
     <div class="toolbar">
       ${isTeacher() ? `
         <button class="btn sm primary" id="b-upload">${icon('upload', 17)}<span class="btn-label">رفع ملفات</span></button>
@@ -346,6 +353,7 @@ async function viewBrowser(sId, mId, cId, folderId) {
       <button class="btn sm danger" id="bulk-del">${icon('trash', 16)} حذف المحدد</button></div>` : ''}
     <div id="b-items"></div></div>`;
   render();
+  if (c.quizzes && !folderId) quizPanel($('#quiz-box'), loc);
 
   $('#b-filter').oninput = (e) => render(e.target.value);
   $$('.seg button').forEach((b) => b.onclick = () => {
@@ -704,6 +712,14 @@ async function route() {
     if (parts[0] === 'home') return await viewHome();
     if (parts[0] === 'search') return await viewSearch(params);
     if (parts[0] === 'dashboard') return isTeacher() ? await viewDashboard() : go('#/login?teacher=1');
+    if (parts[0] === 'quiz') {
+      if (parts[1] === 'new' && parts.length === 5) return await viewQuizEditor({ loc: { section: parts[2], semester: parts[3], category: parts[4] } });
+      if (/^\d+$/.test(parts[1])) {
+        if (parts.length === 2) return await viewQuiz(parts[1]);
+        if (parts[2] === 'edit' && parts.length === 3) return isTeacher() ? await viewQuizEditor({ id: parts[1] }) : go(`#/quiz/${parts[1]}`);
+        if (parts[2] === 'sub' && parts.length === 4) return await viewGrade(parts[1], parts[3]);
+      }
+    }
     if (parts[0] === 's') {
       if (parts.length === 2) return await viewSection(parts[1]);
       if (parts.length === 3) return await viewSemester(parts[1], parts[2]);
@@ -722,6 +738,8 @@ addEventListener('hashchange', () => {
   if (p !== lastPath) { scrollTo({ top: 0, behavior: 'instant' }); lastPath = p; }
   route();
 });
+
+initQuiz({ main, state, go, href, crumbs, pageHead, sec, sem, cat, isTeacher, notFound, route, GRADE_NAMES });
 
 (async function boot() {
   try {

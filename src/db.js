@@ -41,6 +41,35 @@ db.exec(`
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     last_login    TEXT
   );
+  CREATE TABLE IF NOT EXISTS quizzes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    section      TEXT NOT NULL,
+    semester     TEXT NOT NULL,
+    category     TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    description  TEXT,
+    time_limit   INTEGER NOT NULL DEFAULT 0,
+    published    INTEGER NOT NULL DEFAULT 0,
+    show_answers INTEGER NOT NULL DEFAULT 0,
+    questions    TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_quizzes_loc ON quizzes(section, semester, category);
+  CREATE TABLE IF NOT EXISTS submissions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    quiz_id      INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+    student_id   INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    answers      TEXT NOT NULL DEFAULT '{}',
+    essay_scores TEXT NOT NULL DEFAULT '{}',
+    feedback     TEXT,
+    status       TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','submitted')),
+    late         INTEGER NOT NULL DEFAULT 0,
+    started_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    submitted_at TEXT,
+    graded_at    TEXT,
+    UNIQUE (quiz_id, student_id)
+  );
 `);
 
 const getSetting = (k) => db.prepare('SELECT value FROM settings WHERE key = ?').get(k)?.value;

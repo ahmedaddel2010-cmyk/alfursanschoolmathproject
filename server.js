@@ -361,6 +361,9 @@ app.post('/api/nodes/delete', T, wrap((req, res) => {
   res.json({ ok: true, deleted: deleteNodes(ids) });
 }));
 
+// ───────── الاختبارات الإلكترونية ─────────
+require('./src/quizzes')(app, { HttpError, wrap });
+
 // ───────── الواجهة الأمامية ─────────
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', index: 'index.html' }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'المسار غير موجود.' }));
