@@ -3,8 +3,9 @@ import { icon } from './icons.js';
 import { $, $$, esc, fname, api, num, size, date, fileTypeBadge, isImage, toast, modal, confirmDialog, promptDialog, popMenu } from './ui.js';
 import * as Up from './upload.js';
 import { initQuiz, quizPanel, viewQuizEditor, viewQuiz, viewGrade } from './quiz.js';
+import { initWorks, viewWorks, viewStudentReport } from './works.js';
 
-const state = { sections: [], semesters: [], role: 'guest', name: '', counts: [] };
+const state = { sections: [], semesters: [], role: 'guest', name: '', grade: null, counts: [], workCounts: [] };
 const main = $('#main');
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -13,6 +14,13 @@ const store = {
 };
 const isTeacher = () => state.role === 'teacher';
 const isLogged = () => state.role !== 'guest';
+// الطالب يرى رياضيات صفّه فقط، إضافة إلى القدرات والتحصيلي وأعماله
+const canSeeSection = (id) => isTeacher() || !/^grade-\d$/.test(id) || id === state.grade;
+const visibleSections = () => state.sections.filter((x) => canSeeSection(x.id));
+async function refreshMe() { const me = await api('/api/me'); state.role = me.role; state.name = me.name || ''; state.grade = me.grade || null; }
+async function loadWorkCounts() { try { state.workCounts = (await api('/api/works/counts')).counts; } catch { state.workCounts = []; } }
+const workCount = (f) => state.workCounts.filter((c) => Object.entries(f).every(([k, v]) => c[k] === v)).reduce((a, c) => a + c.works, 0);
+const notAllowed = () => notFound('هذا المحتوى غير متاح لصفّك.');
 const sec = (id) => state.sections.find((s) => s.id === id);
 const sem = (id) => state.semesters.find((s) => s.id === id);
 const cat = (s, id) => sec(s)?.categories.find((c) => c.id === id);
@@ -168,13 +176,13 @@ function viewLogin(params) {
   submit($('#stu-login'), async () => {
     if (!$('#sl-g').value) throw new Error('يرجى اختيار الصف.');
     const r = await api('/api/students/login', { method: 'POST', body: { grade: $('#sl-g').value, name: $('#sl-n').value, password: $('#sl-p').value } });
-    state.role = 'student'; state.name = r.name; toast(`أهلًا ${r.name}`); go('#/home');
+    await refreshMe(); toast(`أهلًا ${r.name}`); go('#/home');
   });
   submit($('#stu-reg'), async () => {
     if ($('#sr-p').value !== $('#sr-p2').value) throw new Error('كلمتا المرور غير متطابقتين.');
     if (!$('#sr-g').value) throw new Error('يرجى اختيار الصف.');
     const r = await api('/api/students/register', { method: 'POST', body: { name: $('#sr-n').value, grade: $('#sr-g').value, password: $('#sr-p').value } });
-    state.role = 'student'; state.name = r.name; toast('تم إنشاء حسابك بنجاح 🎉'); go('#/home');
+    await refreshMe(); toast('تم إنشاء حسابك بنجاح 🎉'); go('#/home');
   });
   submit($('#pw-form'), async () => {
     try { await api('/api/auth/login', { method: 'POST', body: { password: $('#pw').value } }); }
@@ -201,7 +209,7 @@ async function viewHome() {
       <div class="hero-art" aria-hidden="true"><span class="orbit"></span><div class="disc"><img src="/img/logo.png" alt=""></div></div>
     </div></section>
     <div class="section-title"><h2>الأقسام الرئيسية</h2></div>
-    <div class="grid cols-3">${state.sections.map((s, i) => `
+    <div class="grid cols-3">${visibleSections().map((s, i) => `
       <a class="card big ${i % 2 ? 'alt' : ''}" href="${href('s', s.id)}" style="--i:${i}">
         <span class="c-ic">${icon(s.icon, 30)}</span>
         <h3>${esc(s.title)}</h3><p>${esc(s.desc)}</p>
@@ -210,9 +218,13 @@ async function viewHome() {
     <div id="recent-wrap"></div>
   </div>`;
   $('#hero-search').onsubmit = (e) => { e.preventDefault(); const q = e.target.q.value.trim(); go(`#/search${q ? '?q=' + encodeURIComponent(q) : ''}`); };
-  await loadCounts();
-  $$('[data-count]').forEach((el) => { el.innerHTML = `${icon('fileText', 14)} ${num(countFor({ section: el.dataset.count }))} ملف`; });
-  $('#hero-stats').innerHTML = `<div><b>${num(state.sections.length)}</b><span>أقسام رئيسية</span></div>
+  await Promise.all([loadCounts(), loadWorkCounts()]);
+  $$('[data-count]').forEach((el) => {
+    el.innerHTML = el.dataset.count === 'student-work'
+      ? `${icon('work', 14)} ${num(workCount({}) - workCount({ category: 'featured' }))} ${isTeacher() ? 'عمل' : 'من أعمالك'}`
+      : `${icon('fileText', 14)} ${num(countFor({ section: el.dataset.count }))} ملف`;
+  });
+  $('#hero-stats').innerHTML = `<div><b>${num(visibleSections().length)}</b><span>أقسام متاحة لك</span></div>
     <div><b>${num(2)}</b><span>فصول دراسية</span></div><div><b>${num(total())}</b><span>ملف تعليمي</span></div>`;
   try {
     const { items } = await api('/api/recent?limit=8');
@@ -227,6 +239,7 @@ async function viewHome() {
 // ═════════ صفحة القسم: الفصلان الدراسيان ═════════
 async function viewSection(sId) {
   const s = sec(sId); if (!s) return notFound();
+  if (!canSeeSection(sId)) return notAllowed();
   main.innerHTML = `<div class="container">
     ${crumbs([{ label: 'الرئيسية', href: '#/home' }, { label: s.title }])}
     ${pageHead({ ic: s.icon, title: s.title, desc: 'اختر الفصل الدراسي لعرض المحتوى', back: '#/home' })}
@@ -237,13 +250,18 @@ async function viewSection(sId) {
         <h3>${esc(m.title)}</h3><p>${esc(s.categories.length)} تصنيفات: ${esc(s.categories.slice(0, 3).map((c) => c.title).join('، '))}${s.categories.length > 3 ? '…' : ''}</p>
         <div class="c-foot"><span class="pill" data-count="${m.id}">…</span><span class="go">${icon('chevL', 18)}</span></div>
       </a>`).join('')}</div></div>`;
-  await loadCounts();
-  $$('[data-count]').forEach((el) => { el.innerHTML = `${icon('fileText', 14)} ${num(countFor({ section: s.id, semester: el.dataset.count }))} ملف`; });
+  await Promise.all([loadCounts(), loadWorkCounts()]);
+  $$('[data-count]').forEach((el) => {
+    el.innerHTML = s.id === 'student-work'
+      ? `${icon('work', 14)} ${num(workCount({ semester: el.dataset.count }) - workCount({ semester: el.dataset.count, category: 'featured' }))} عمل`
+      : `${icon('fileText', 14)} ${num(countFor({ section: s.id, semester: el.dataset.count }))} ملف`;
+  });
 }
 
 // ═════════ صفحة الفصل: التصنيفات ═════════
 async function viewSemester(sId, mId) {
   const s = sec(sId); const m = sem(mId); if (!s || !m) return notFound();
+  if (!canSeeSection(sId)) return notAllowed();
   main.innerHTML = `<div class="container">
     ${crumbs([{ label: 'الرئيسية', href: '#/home' }, { label: s.title, href: href('s', s.id) }, { label: m.title }])}
     ${pageHead({ ic: s.icon, title: `${s.title} — ${m.short}`, desc: 'اختر التصنيف لعرض الملفات والمجلدات', back: href('s', s.id) })}
@@ -252,6 +270,11 @@ async function viewSemester(sId, mId) {
         <span class="c-ic">${icon(c.icon, 26)}</span><h3>${esc(c.title)}</h3><p>${esc(c.desc)}</p>
         <div class="c-foot"><span class="pill" data-count="${c.id}">…</span><span class="go">${icon('chevL', 16)}</span></div>
       </a>`).join('')}</div></div>`;
+  if (sId === 'student-work') {
+    await loadWorkCounts();
+    $$('[data-count]').forEach((el) => { el.textContent = `${num(workCount({ semester: m.id, category: el.dataset.count }))} عمل`; });
+    return;
+  }
   await loadCounts();
   let qc = [];
   try { qc = (await api('/api/quiz-counts')).counts; } catch {}
@@ -265,6 +288,7 @@ async function viewSemester(sId, mId) {
 let browserCtx = null;
 async function viewBrowser(sId, mId, cId, folderId) {
   const s = sec(sId); const m = sem(mId); const c = cat(sId, cId); if (!s || !m || !c) return notFound();
+  if (!canSeeSection(sId)) return notAllowed();
   const loc = { section: sId, semester: mId, category: cId };
   const base = href('s', sId, mId, cId);
   const viewKey = `md-view-${sId === 'student-work' ? 'gallery' : 'files'}`;
@@ -590,7 +614,7 @@ async function viewSearch(params) {
 
   // مطابقة الأقسام والفصول والتصنيفات
   const ql = q.toLowerCase(); const places = [];
-  for (const s of state.sections) {
+  for (const s of visibleSections()) {
     if (s.title.includes(q)) places.push({ label: s.title, sub: 'قسم رئيسي', h: href('s', s.id), ic: s.icon });
     for (const m of state.semesters) {
       if (m.title.includes(q) || m.short.includes(q)) places.push({ label: `${s.title} — ${m.title}`, sub: 'فصل دراسي', h: href('s', s.id, m.id), ic: 'calendar' });
@@ -674,8 +698,8 @@ async function loadStudents() {
     const rows = (q ? list.filter((x) => x.name.toLowerCase().includes(q)) : list).filter((x) => !gf || x.grade === gf);
     $('#st-list').innerHTML = rows.length ? rows.map((x) => `<div class="st-row">
         <span class="av">${esc([...x.name.trim()][0] || '؟')}</span>
-        <div><b>${esc(x.name)}</b><small>${GRADE_NAMES[x.grade] || ''} · انضم ${date(x.createdAt)}${x.lastLogin ? ' · آخر دخول ' + date(x.lastLogin) : ''}</small></div>
-        <div class="acts"><button class="kebab" data-reset="${x.id}" title="تعيين كلمة مرور جديدة" aria-label="تعيين كلمة مرور جديدة لـ ${esc(x.name)}">${icon('key', 17)}</button>
+        <div><a class="st-link" href="#/student/${x.id}"><b>${esc(x.name)}</b></a><small>${GRADE_NAMES[x.grade] || ''} · انضم ${date(x.createdAt)}${x.lastLogin ? ' · آخر دخول ' + date(x.lastLogin) : ''}</small></div>
+        <div class="acts"><a class="kebab" href="#/student/${x.id}" title="الدرجات والأعمال" aria-label="درجات وأعمال ${esc(x.name)}">${icon('clipboard', 17)}</a><button class="kebab" data-reset="${x.id}" title="تعيين كلمة مرور جديدة" aria-label="تعيين كلمة مرور جديدة لـ ${esc(x.name)}">${icon('key', 17)}</button>
           <button class="kebab del" data-sdel="${x.id}" title="حذف الحساب" aria-label="حذف حساب ${esc(x.name)}">${icon('trash', 17)}</button></div></div>`).join('')
       : `<p class="muted">${list.length ? 'لا توجد نتائج مطابقة.' : 'لم يسجّل أي طالب بعد. يستطيع الطلاب إنشاء حساباتهم من صفحة الدخول.'}</p>`;
   };
@@ -707,7 +731,7 @@ async function route() {
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   const params = new URLSearchParams(qs || '');
   const entered = isLogged();
-  if (parts[0] !== 's') browserCtx = null;
+  if (parts[0] !== 's' || parts[1] === 'student-work') browserCtx = null; // لا سحب وإفلات للمعلم في أعمال الطلاب
   renderHeader();
   try {
     if (!parts.length) return go(entered ? '#/home' : '#/login');
@@ -724,6 +748,8 @@ async function route() {
         if (parts[2] === 'sub' && parts.length === 4) return await viewGrade(parts[1], parts[3]);
       }
     }
+    if (parts[0] === 'student' && /^\d+$/.test(parts[1] || '')) return await viewStudentReport(parts[1]);
+    if (parts[0] === 's' && parts[1] === 'student-work' && parts.length >= 4) return parts.length === 4 ? await viewWorks(parts[1], parts[2], parts[3], params) : notFound();
     if (parts[0] === 's') {
       if (parts.length === 2) return await viewSection(parts[1]);
       if (parts.length === 3) return await viewSemester(parts[1], parts[2]);
@@ -744,11 +770,12 @@ addEventListener('hashchange', () => {
 });
 
 initQuiz({ main, state, go, href, crumbs, pageHead, sec, sem, cat, isTeacher, notFound, route, GRADE_NAMES });
+initWorks({ main, state, go, href, crumbs, pageHead, sec, sem, cat, isTeacher, notFound, route, GRADE_NAMES });
 
 (async function boot() {
   try {
     const [s, me] = await Promise.all([api('/api/structure'), api('/api/me')]);
-    Object.assign(state, s); state.role = me.role; state.name = me.name || '';
+    Object.assign(state, s); state.role = me.role; state.name = me.name || ''; state.grade = me.grade || null;
   } catch (e) {
     main.innerHTML = `<div class="container"><div class="empty"><h3>تعذّر الاتصال بالخادم</h3><p>${esc(e.message)}</p></div></div>`; return;
   }

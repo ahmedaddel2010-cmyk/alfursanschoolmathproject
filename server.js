@@ -9,6 +9,7 @@ const bcrypt = require('bcryptjs');
 const S = require('./src/structure');
 const D = require('./src/db');
 const A = require('./src/auth');
+const AC = require('./src/access');
 
 A.init();
 const app = express();
@@ -21,14 +22,7 @@ app.use((req, res, next) => {
 });
 
 // ───────── أدوات مساعدة ─────────
-const ALLOWED = {
-  pdf: 'application/pdf', doc: 'application/msword',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  ppt: 'application/vnd.ms-powerpoint',
-  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-};
-const INLINE = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp']);
+const { ALLOWED, INLINE, checkSignature } = require('./src/filetypes');
 const MAX_MB = Number(process.env.MAX_UPLOAD_MB || 500);
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -48,6 +42,15 @@ const extOf = (name) => (name.includes('.') ? name.split('.').pop().toLowerCase(
 function readLoc(src) {
   const loc = { section: String(src.section || ''), semester: String(src.semester || ''), category: String(src.category || '') };
   if (!S.isValidLocation(loc.section, loc.semester, loc.category)) throw new HttpError(400, 'الموقع (القسم أو الفصل أو التصنيف) غير صالح.');
+  return loc;
+}
+function mustSee(req, section) {
+  if (!AC.canSee(req.session, section)) throw new HttpError(404, 'هذا المحتوى غير متاح لصفّك.');
+}
+// أعمال الطلاب يرفعها الطلاب فقط عبر نظام الأعمال، لا عبر مدير الملفات
+function readWriteLoc(src) {
+  const loc = readLoc(src);
+  if (loc.section === 'student-work') throw new HttpError(400, 'أعمال الطلاب يرفعها الطلاب أنفسهم، ويستطيع المعلم عرضها وتقييمها.');
   return loc;
 }
 function readParent(loc, raw) {
@@ -140,6 +143,7 @@ app.post('/api/auth/password', A.requireTeacher, wrap((req, res) => {
 // ───────── تصفح المحتوى (للطلاب المسجلين والمعلمين) ─────────
 app.get('/api/nodes', A.requireUser, wrap((req, res) => {
   const loc = readLoc(req.query);
+  mustSee(req, loc.section);
   const parentId = readParent(loc, req.query.parent);
   res.json({
     items: D.listChildren(loc, parentId).map((n) => publicNode(n, true)),
@@ -150,12 +154,14 @@ app.get('/api/nodes', A.requireUser, wrap((req, res) => {
 
 app.get('/api/nodes/:id', A.requireUser, wrap((req, res) => {
   const n = mustNode(req.params.id);
+  mustSee(req, n.section);
   res.json({ node: publicNode(n, true), breadcrumb: D.breadcrumb(n.parent_id), location: locationLabel(n) });
 }));
 
 app.get('/api/counts', A.requireUser, wrap((req, res) => {
-  const rows = D.db.prepare(`SELECT section, semester, category, COUNT(*) AS files FROM nodes WHERE type = 'file'
-                             GROUP BY section, semester, category`).all();
+  const f = AC.sectionFilter(req.session);
+  const rows = D.db.prepare(`SELECT section, semester, category, COUNT(*) AS files FROM nodes WHERE type = 'file'${f.sql}
+                             GROUP BY section, semester, category`).all(...f.params);
   res.json({ counts: rows });
 }));
 
@@ -163,20 +169,23 @@ app.get('/api/search', A.requireUser, wrap((req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 1) return res.json({ results: [] });
   const like = `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-  const rows = D.db.prepare(`SELECT * FROM nodes WHERE name LIKE ? ESCAPE '\\' ORDER BY type DESC, updated_at DESC LIMIT 150`).all(like);
+  const f = AC.sectionFilter(req.session);
+  const rows = D.db.prepare(`SELECT * FROM nodes WHERE name LIKE ? ESCAPE '\\'${f.sql} ORDER BY type DESC, updated_at DESC LIMIT 150`).all(like, ...f.params);
   res.json({
     results: rows.map((n) => ({ ...publicNode(n), location: locationLabel(n), path: D.breadcrumb(n.parent_id) })),
   });
 }));
 
 app.get('/api/recent', A.requireUser, wrap((req, res) => {
-  const rows = D.db.prepare(`SELECT * FROM nodes WHERE type = 'file' ORDER BY created_at DESC, id DESC LIMIT ?`)
-    .all(Math.min(Number(req.query.limit) || 12, 50));
+  const f = AC.sectionFilter(req.session);
+  const rows = D.db.prepare(`SELECT * FROM nodes WHERE type = 'file'${f.sql} ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .all(...f.params, Math.min(Number(req.query.limit) || 12, 50));
   res.json({ items: rows.map((n) => ({ ...publicNode(n), location: locationLabel(n), path: D.breadcrumb(n.parent_id) })) });
 }));
 
 function sendFile(req, res, inline) {
   const n = mustNode(req.params.id);
+  mustSee(req, n.section);
   if (n.type !== 'file') throw new HttpError(400, 'العنصر ليس ملفًا.');
   const full = path.join(D.FILES_DIR, n.storage_key);
   if (!fs.existsSync(full)) throw new HttpError(404, 'الملف غير موجود على الخادم.');
@@ -214,13 +223,21 @@ app.post('/api/students/:id/password', T, wrap((req, res) => {
   res.json({ ok: true });
 }));
 app.delete('/api/students/:id', T, wrap((req, res) => {
-  const r = D.db.prepare('DELETE FROM students WHERE id = ?').run(Number(req.params.id));
+  const id = Number(req.params.id);
+  // ملفات الطالب (أعماله وصور إجاباته) تُحذف مع حسابه
+  const keys = [
+    ...D.db.prepare('SELECT f.storage_key FROM work_files f JOIN works w ON w.id = f.work_id WHERE w.student_id = ?').all(id),
+    ...D.db.prepare(`SELECT storage_key FROM quiz_images WHERE kind = 'answer' AND student_id = ?`).all(id),
+  ];
+  const r = D.db.prepare('DELETE FROM students WHERE id = ?').run(id);
   if (!r.changes) throw new HttpError(404, 'الطالب غير موجود.');
+  D.db.prepare(`DELETE FROM quiz_images WHERE kind = 'answer' AND student_id = ?`).run(id);
+  for (const k of keys) fs.rm(path.join(D.FILES_DIR, k.storage_key), { force: true }, () => {});
   res.json({ ok: true });
 }));
 
 app.post('/api/folders', T, wrap((req, res) => {
-  const loc = readLoc(req.body);
+  const loc = readWriteLoc(req.body);
   const parentId = readParent(loc, req.body.parentId);
   const name = cleanName(req.body.name);
   if (D.findChild(loc, parentId, name, 'folder')) throw new HttpError(409, 'يوجد مجلد بالاسم نفسه في هذا المكان.');
@@ -230,7 +247,7 @@ app.post('/api/folders', T, wrap((req, res) => {
 
 // إنشاء مسار مجلدات كامل (يُستخدم لحفظ المجلدات الفارغة عند رفع مجلد)
 app.post('/api/folders/path', T, wrap((req, res) => {
-  const loc = readLoc(req.body);
+  const loc = readWriteLoc(req.body);
   const parentId = readParent(loc, req.body.parentId);
   const segs = splitPath(req.body.path);
   if (!segs.length) throw new HttpError(400, 'المسار فارغ.');
@@ -250,7 +267,7 @@ app.post('/api/upload', T, upload.single('file'), wrap((req, res) => {
   const tmp = req.file?.path;
   try {
     if (!req.file) throw new HttpError(400, 'لم يتم إرسال أي ملف.');
-    const loc = readLoc(req.body);
+    const loc = readWriteLoc(req.body);
     const parentId = readParent(loc, req.body.parentId);
     // نأخذ الاسم من حقل relativePath (UTF-8 مضمون) للحفاظ على الأسماء العربية ومسار المجلدات
     const segs = splitPath(req.body.relativePath || req.file.originalname);
@@ -274,20 +291,6 @@ app.post('/api/upload', T, upload.single('file'), wrap((req, res) => {
   }
 }));
 
-// فحص بسيط للتوقيع (magic bytes) لمنع رفع ملفات متنكرة
-function checkSignature(file, ext) {
-  const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(12); fs.readSync(fd, b, 0, 12, 0); fs.closeSync(fd);
-  const hex = b.toString('hex');
-  switch (ext) {
-    case 'pdf': return b.slice(0, 5).toString() === '%PDF-';
-    case 'png': return hex.startsWith('89504e47');
-    case 'jpg': case 'jpeg': return hex.startsWith('ffd8ff');
-    case 'webp': return b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP';
-    case 'docx': case 'pptx': return hex.startsWith('504b');
-    case 'doc': case 'ppt': return hex.startsWith('d0cf11e0');
-    default: return false;
-  }
-}
 
 app.patch('/api/nodes/:id', T, wrap((req, res) => {
   const n = mustNode(req.params.id);
@@ -303,7 +306,7 @@ app.patch('/api/nodes/:id', T, wrap((req, res) => {
 
 app.post('/api/nodes/:id/move', T, wrap((req, res) => {
   const n = mustNode(req.params.id);
-  const loc = readLoc(req.body);
+  const loc = readWriteLoc(req.body);
   const parentId = readParent(loc, req.body.parentId);
   if (parentId && (parentId === n.id || (n.type === 'folder' && D.isDescendant(parentId, n.id))))
     throw new HttpError(400, 'لا يمكن نقل المجلد إلى داخل نفسه.');
@@ -319,7 +322,7 @@ app.post('/api/nodes/:id/move', T, wrap((req, res) => {
 
 app.post('/api/nodes/:id/copy', T, wrap((req, res) => {
   const n = mustNode(req.params.id);
-  const loc = readLoc(req.body);
+  const loc = readWriteLoc(req.body);
   const parentId = readParent(loc, req.body.parentId);
   if (parentId && n.type === 'folder' && (parentId === n.id || D.isDescendant(parentId, n.id)))
     throw new HttpError(400, 'لا يمكن نسخ المجلد إلى داخل نفسه.');
@@ -367,6 +370,7 @@ app.post('/api/nodes/delete', T, wrap((req, res) => {
 
 // ───────── الاختبارات الإلكترونية ─────────
 require('./src/quizzes')(app, { HttpError, wrap });
+require('./src/works')(app, { HttpError, wrap });
 
 // ───────── الواجهة الأمامية ─────────
 // الكود (HTML/JS/CSS) يُعاد التحقق منه في كل زيارة حتى تظهر التحديثات فورًا؛ الخطوط والصور تُخزَّن طويلًا

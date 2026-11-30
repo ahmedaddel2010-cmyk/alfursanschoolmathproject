@@ -463,7 +463,7 @@ async function viewQuizManage(id) {
       ${submissions.length ? `<div class="subs">${submissions.map((s) => `
         <div class="sub-row">
           <span class="av">${esc([...s.name.trim()][0] || '؟')}</span>
-          <div class="sub-main"><b>${esc(s.name)}</b><small>${X.GRADE_NAMES[s.grade] || ''}${s.submittedAt ? ' · ' + date(s.submittedAt) : ''}${s.late ? ' · <span class="bad-txt">متأخر</span>' : ''}</small></div>
+          <div class="sub-main"><a class="st-link" href="#/student/${s.studentId}"><b>${esc(s.name)}</b></a><small>${X.GRADE_NAMES[s.grade] || ''}${s.submittedAt ? ' · ' + date(s.submittedAt) : ''}${s.late ? ' · <span class="bad-txt">متأخر</span>' : ''}</small></div>
           <div class="sub-score">${s.status !== 'submitted' ? '<span class="pill">يحلّ الآن</span>'
             : s.pending ? `<span class="pill warn">${num(s.pending)} مقالي بانتظار التصحيح</span>` : `<span class="pill green">${fmt(s.score)} / ${fmt(s.max)}</span>`}</div>
           <div class="sub-acts">${s.status === 'submitted' ? `<a class="btn sm ${s.pending ? 'primary' : ''}" href="#/quiz/${quiz.id}/sub/${s.id}">${icon('grade', 15)} ${s.pending ? 'تصحيح' : 'عرض'}</a>` : ''}

@@ -6,6 +6,7 @@ const multer = require('multer');
 const S = require('./structure');
 const D = require('./db');
 const A = require('./auth');
+const AC = require('./access');
 
 const LATE_GRACE_SEC = 120;
 const ar = (n) => Number(n).toLocaleString('ar-SA'); // مهلة إضافية بعد انتهاء الوقت قبل اعتبار التسليم متأخرًا
@@ -187,6 +188,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   // ───── القائمة ─────
   app.get('/api/quizzes', U, wrap((req, res) => {
     const loc = readLoc(req.query);
+    if (!AC.canSee(req.session, loc.section)) throw new HttpError(404, 'هذا المحتوى غير متاح لصفّك.');
     const teacher = req.session.role === 'teacher';
     const rows = D.db.prepare(`SELECT * FROM quizzes WHERE section = ? AND semester = ? AND category = ? ${teacher ? '' : 'AND published = 1'}
                                ORDER BY created_at DESC, id DESC`).all(loc.section, loc.semester, loc.category);
@@ -213,7 +215,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   app.get('/api/quizzes/:id', U, wrap((req, res) => {
     const quiz = getQuiz(req.params.id);
     if (req.session.role === 'teacher') return res.json({ quiz: teacherQuizView(quiz) });
-    if (!quiz.published) throw new HttpError(404, 'الاختبار غير متاح.');
+    if (!quiz.published || !AC.canSee(req.session, quiz.section)) throw new HttpError(404, 'الاختبار غير متاح.');
     const sub = D.db.prepare('SELECT * FROM submissions WHERE quiz_id = ? AND student_id = ?').get(quiz.id, req.session.student.id);
     res.json(studentQuizView(quiz, sub));
   }));
@@ -265,7 +267,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
       quiz: teacherQuizView(quiz),
       submissions: rows.map((s) => {
         const g = grade(quiz, s);
-        return { id: s.id, name: s.name, grade: s.grade, status: s.status, late: Boolean(s.late),
+        return { id: s.id, studentId: s.student_id, name: s.name, grade: s.grade, status: s.status, late: Boolean(s.late),
           startedAt: s.started_at, submittedAt: s.submitted_at, score: g.score, max: g.max, pending: g.pending };
       }),
     });
@@ -315,9 +317,9 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   function studentSub(req, quiz) {
     return D.db.prepare('SELECT * FROM submissions WHERE quiz_id = ? AND student_id = ?').get(quiz.id, req.session.student.id);
   }
-  function publishedQuiz(id) {
+  function publishedQuiz(id, req) {
     const quiz = getQuiz(id);
-    if (!quiz.published) throw new HttpError(404, 'الاختبار غير متاح.');
+    if (!quiz.published || !AC.canSee(req.session, quiz.section)) throw new HttpError(404, 'الاختبار غير متاح.');
     return quiz;
   }
   function cleanAnswers(quiz, raw) {
@@ -332,13 +334,13 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   }
 
   app.post('/api/quizzes/:id/start', requireStudent, wrap((req, res) => {
-    const quiz = publishedQuiz(req.params.id);
+    const quiz = publishedQuiz(req.params.id, req);
     if (!studentSub(req, quiz)) D.db.prepare('INSERT INTO submissions (quiz_id, student_id) VALUES (?, ?)').run(quiz.id, req.session.student.id);
     res.json(studentQuizView(quiz, studentSub(req, quiz)));
   }));
 
   app.post('/api/quizzes/:id/save', requireStudent, wrap((req, res) => {
-    const quiz = publishedQuiz(req.params.id);
+    const quiz = publishedQuiz(req.params.id, req);
     const sub = studentSub(req, quiz);
     if (!sub) throw new HttpError(400, 'لم تبدأ الاختبار بعد.');
     if (sub.status === 'submitted') throw new HttpError(409, 'تم تسليم الاختبار مسبقًا.');
@@ -347,7 +349,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   }));
 
   app.post('/api/quizzes/:id/submit', requireStudent, wrap((req, res) => {
-    const quiz = publishedQuiz(req.params.id);
+    const quiz = publishedQuiz(req.params.id, req);
     const sub = studentSub(req, quiz);
     if (!sub) throw new HttpError(400, 'لم تبدأ الاختبار بعد.');
     if (sub.status === 'submitted') throw new HttpError(409, 'تم تسليم الاختبار مسبقًا.');
@@ -365,7 +367,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
 
   app.post('/api/quizzes/:id/answer-images', requireStudent, upload.single('file'), wrap((req, res) => {
     try {
-      const quiz = publishedQuiz(req.params.id);
+      const quiz = publishedQuiz(req.params.id, req);
       const sub = studentSub(req, quiz);
       if (!sub || sub.status !== 'in_progress') throw new HttpError(409, 'لا يمكن إرفاق صور بعد التسليم.');
       const q = quiz.questions.find((x) => x.id === String(req.body?.questionId || ''));
@@ -394,17 +396,42 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     if (!img) throw new HttpError(404, 'الصورة غير موجودة.');
     if (req.session.role === 'student') {
       const ok = img.kind === 'answer' ? img.student_id === req.session.student.id
-        : Boolean(img.quiz_id && D.db.prepare('SELECT 1 FROM quizzes WHERE id = ? AND published = 1').get(img.quiz_id));
+        : Boolean(img.quiz_id && AC.canSee(req.session, D.db.prepare('SELECT section FROM quizzes WHERE id = ? AND published = 1').get(img.quiz_id)?.section || 'none'));
       if (!ok) throw new HttpError(404, 'الصورة غير موجودة.');
     }
     res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, max-age=86400', 'Content-Disposition': 'inline' });
     res.sendFile(path.join(D.FILES_DIR, img.storage_key));
   }));
 
+  // ───── تقرير الطالب الفردي (المعلم) ─────
+  app.get('/api/students/:id/report', T, wrap((req, res) => {
+    const st = D.db.prepare('SELECT id, name, grade, created_at, last_login FROM students WHERE id = ?').get(Number(req.params.id));
+    if (!st) throw new HttpError(404, 'الطالب غير موجود.');
+    const session = { role: 'student', student: st };
+    const f = AC.sectionFilter(session);
+    const quizzes = D.db.prepare(`SELECT * FROM quizzes WHERE published = 1${f.sql} ORDER BY created_at DESC`).all(...f.params);
+    const subs = new Map(D.db.prepare('SELECT * FROM submissions WHERE student_id = ?').all(st.id).map((s) => [s.quiz_id, s]));
+    // اختبارات حلّها الطالب ثم أصبحت مسودة تظهر أيضًا
+    for (const s of subs.values()) if (!quizzes.some((q) => q.id === s.quiz_id)) { const q = D.db.prepare('SELECT * FROM quizzes WHERE id = ?').get(s.quiz_id); if (q) quizzes.push(q); }
+    const rows = quizzes.map((q) => {
+      q.questions = json(q.questions, []);
+      const sub = subs.get(q.id);
+      const base = { quizId: q.id, title: q.title, section: q.section, semester: q.semester, category: q.category, max: maxScore(q), createdAt: q.created_at };
+      if (!sub) return { ...base, status: 'not_started' };
+      if (sub.status !== 'submitted') return { ...base, status: 'in_progress', submissionId: sub.id };
+      const g = grade(q, sub);
+      return { ...base, status: 'submitted', submissionId: sub.id, score: g.score, pending: g.pending, submittedAt: sub.submitted_at, late: Boolean(sub.late) };
+    });
+    const works = D.db.prepare('SELECT id, title, semester, category, rating, featured, created_at FROM works WHERE student_id = ? ORDER BY created_at DESC').all(st.id)
+      .map((w) => ({ id: w.id, title: w.title, semester: w.semester, category: w.category, rating: w.rating, featured: Boolean(w.featured), createdAt: w.created_at }));
+    res.json({ student: { id: st.id, name: st.name, grade: st.grade, createdAt: st.created_at, lastLogin: st.last_login }, quizzes: rows, works });
+  }));
+
   // أعداد الاختبارات لكل تصنيف (لعرضها على البطاقات)
   app.get('/api/quiz-counts', U, (req, res) => {
     const teacher = req.session.role === 'teacher';
-    res.json({ counts: D.db.prepare(`SELECT section, semester, category, COUNT(*) AS quizzes FROM quizzes ${teacher ? '' : 'WHERE published = 1'}
-                                     GROUP BY section, semester, category`).all() });
+    const f = AC.sectionFilter(req.session);
+    res.json({ counts: D.db.prepare(`SELECT section, semester, category, COUNT(*) AS quizzes FROM quizzes WHERE 1 = 1 ${teacher ? '' : 'AND published = 1'}${f.sql}
+                                     GROUP BY section, semester, category`).all(...f.params) });
   });
 };
