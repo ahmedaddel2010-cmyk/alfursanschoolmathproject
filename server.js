@@ -380,5 +380,12 @@ app.use((err, req, res, next) => {
 // تنظيف الملفات المؤقتة القديمة عند التشغيل
 for (const f of fs.readdirSync(D.TMP_DIR)) fs.rm(path.join(D.TMP_DIR, f), { force: true }, () => {});
 
+// نستمع على المنفذ الذي تحدده الاستضافة (PORT)، وعلى 3000 أيضًا في Railway
+// حتى يعمل الرابط سواء وُجّه إلى المنفذ المحقون تلقائيًا أو إلى 3000.
 const PORT = Number(process.env.PORT || 3000);
-app.listen(PORT, () => console.log(`✓ موقع قسم الرياضيات يعمل على http://localhost:${PORT}`));
+const ports = new Set([PORT]);
+if (process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID) ports.add(3000);
+for (const p of ports) {
+  app.listen(p, '0.0.0.0', () => console.log(`✓ Math department site listening on port ${p} — الموقع يعمل على المنفذ ${p}`))
+    .on('error', (e) => console.error(`✗ Could not listen on port ${p}: ${e.message}`));
+}
