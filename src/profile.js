@@ -128,7 +128,7 @@ module.exports = function registerProfile(app, { HttpError, wrap }) {
     // يراها صاحبها والمعلم فقط
     app.get(`/api/students/:id/${kind}`, U, wrap((req, res) => {
       const st = getStudent(req.params.id);
-      if (req.session.role !== 'teacher' && req.session.student.id !== st.id) throw new HttpError(404, 'غير موجود.');
+      if (!A.isStaff(req.session) && req.session.student.id !== st.id) throw new HttpError(404, 'غير موجود.');
       if (!st[`${kind}_key`]) throw new HttpError(404, 'لا توجد صورة.');
       res.set({ 'Content-Type': st[`${kind}_mime`], 'Cache-Control': 'private, max-age=604800' });
       res.sendFile(path.join(D.FILES_DIR, st[`${kind}_key`]));

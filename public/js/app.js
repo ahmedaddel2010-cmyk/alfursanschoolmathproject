@@ -13,7 +13,8 @@ const store = {
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
   del: (k) => { try { localStorage.removeItem(k); } catch {} },
 };
-const isTeacher = () => state.role === 'teacher';
+const isTeacher = () => state.role === 'teacher' || state.role === 'moderator'; // المشرف لديه صلاحيات المعلم
+const isMod = () => state.role === 'moderator';
 const isLogged = () => state.role !== 'guest';
 // الطالب يرى رياضيات صفّه فقط، إضافة إلى القدرات والتحصيلي وأعماله
 const canSeeSection = (id) => isTeacher() || !/^grade-\d$/.test(id) || id === state.grade;
@@ -42,6 +43,8 @@ function toggleTheme() {
 
 // ═════════ الشريط العلوي ═════════
 function renderHeader() {
+  document.documentElement.dataset.role = state.role;
+  $('meta[name=theme-color]').content = isMod() ? '#1e40af' : document.documentElement.dataset.theme === 'dark' ? '#140B17' : '#601860';
   const dark = document.documentElement.dataset.theme === 'dark';
   const r = location.hash;
   const entered = isLogged();
@@ -62,7 +65,7 @@ function renderHeader() {
       ${entered ? `<a class="icon-btn mobile-only" href="#/search" aria-label="بحث">${icon('search', 19)}</a>` : ''}
       <button class="icon-btn theme-btn" id="theme-btn" aria-label="${dark ? 'الوضع الفاتح' : 'الوضع الداكن'}" title="${dark ? 'الوضع الفاتح' : 'الوضع الداكن'}">${icon(dark ? 'sun' : 'moon', 19)}</button>
       ${isTeacher()
-        ? `<span class="role-chip">${icon('shield', 15)}<span>معلم</span></span>
+        ? `<span class="role-chip ${isMod() ? 'mod' : ''}">${icon('shield', 15)}<span>${isMod() ? 'مشرف ModA' : 'معلم'}</span></span>
            <a class="icon-btn mobile-only" href="#/dashboard" aria-label="لوحة التحكم">${icon('dashboard', 19)}</a>
            <button class="icon-btn" id="logout-btn" aria-label="تسجيل الخروج" title="تسجيل الخروج">${icon('logout', 19)}</button>`
         : entered ? `<a class="me-chip" href="#/profile" title="حسابي">${avatarHTML(state, 30)}<span>${esc(state.name.split(' ')[0])}</span></a>
@@ -149,11 +152,21 @@ function viewLogin(params) {
           <button type="button" class="btn sm ghost" id="pw-eye" aria-label="إظهار كلمة المرور">${icon('eye', 18)}</button></div></div>
         <div class="form-error" id="pw-err" role="alert"></div>
         <button class="btn primary" type="submit">${icon('key', 18)} تسجيل الدخول</button>
+        <button type="button" class="mod-link" id="mod-open">${icon('shield', 15)} دخول المشرف ModA</button>
+      </form>
+      <form class="pw-box mod-box" id="mod-form" hidden>
+        <div class="mod-title">${icon('shield', 20)} <b>دخول المشرف ModA</b></div>
+        <div class="field"><label for="mpw">كلمة مرور المشرف</label><input class="input" id="mpw" type="password" autocomplete="current-password" required></div>
+        <div class="form-error" role="alert"></div>
+        <button class="btn mod-btn" type="submit">${icon('shield', 18)} دخول كمشرف</button>
+        <button type="button" class="mod-link" id="mod-close">${icon('arrowR', 15)} رجوع لدخول المعلمين</button>
       </form>
     </div></div></div>`;
+  $('#mod-open').onclick = () => { $('#pw-form').hidden = true; $('#mod-form').hidden = false; setTimeout(() => $('#mpw').focus(), 30); };
+  $('#mod-close').onclick = () => { $('#mod-form').hidden = true; $('#pw-form').hidden = false; };
 
   const open = (which, tab = 'login') => {
-    $('#stu-box').hidden = which !== 'student'; $('#pw-form').hidden = which !== 'teacher';
+    $('#stu-box').hidden = which !== 'student'; $('#pw-form').hidden = which !== 'teacher'; $('#mod-form').hidden = true;
     $('#stu').classList.toggle('on', which === 'student'); $('#tea').classList.toggle('on', which === 'teacher');
     $('#stu').setAttribute('aria-expanded', which === 'student'); $('#tea').setAttribute('aria-expanded', which === 'teacher');
     if (which === 'student') {
@@ -190,6 +203,11 @@ function viewLogin(params) {
     try { await api('/api/auth/login', { method: 'POST', body: { password: $('#pw').value } }); }
     catch (e) { $('#pw').select(); throw e; }
     state.role = 'teacher'; state.name = 'المعلم'; toast('تم تسجيل الدخول بنجاح'); go('#/dashboard');
+  });
+  submit($('#mod-form'), async () => {
+    try { await api('/api/auth/mod-login', { method: 'POST', body: { password: $('#mpw').value } }); }
+    catch (e) { $('#mpw').select(); throw e; }
+    await refreshMe(); toast('أهلًا بك أيها المشرف'); go('#/dashboard');
   });
 }
 
@@ -640,7 +658,7 @@ async function viewSearch(params) {
 // ═════════ لوحة تحكم المعلم ═════════
 async function viewDashboard() {
   main.innerHTML = `<div class="container">
-    ${pageHead({ ic: 'dashboard', title: 'لوحة تحكم المعلمين', desc: 'إدارة جميع أقسام ومحتويات المنصة من مكان واحد' })}
+    ${pageHead({ ic: isMod() ? 'shield' : 'dashboard', title: isMod() ? 'لوحة تحكم المشرف ModA' : 'لوحة تحكم المعلمين', desc: isMod() ? 'كل صلاحيات المعلم، إضافة إلى إدارة الحسابات وكلمات المرور' : 'إدارة جميع أقسام ومحتويات المنصة من مكان واحد' })}
     <div class="stats" id="stats">${Array.from({ length: 4 }, () => '<div class="skeleton" style="height:86px"></div>').join('')}</div>
     <div class="dash-grid">
       <div class="dash-col">
@@ -655,7 +673,22 @@ async function viewDashboard() {
       </div>
       <div class="dash-col">
         <div class="panel"><h2>${icon('clock', 20)} آخر الملفات المرفوعة</h2><div class="recent" id="recent"><div class="skeleton" style="height:120px"></div></div></div>
-        <div class="panel"><h2>${icon('key', 20)} تغيير كلمة المرور</h2>
+        ${isMod() ? `<div class="panel mod-panel"><h2>${icon('shield', 20)} أدوات المشرف ModA</h2>
+          <form id="mod-tp" style="display:grid;gap:12px">
+            <p class="muted small">تعيين كلمة مرور جديدة للمعلمين دون الحاجة لكلمة المرور القديمة. سيتم تسجيل خروج جميع المعلمين.</p>
+            <div class="field"><label for="mt-new">كلمة مرور المعلمين الجديدة (٨ أحرف على الأقل)</label><input class="input" id="mt-new" type="text" autocomplete="off" minlength="8" required></div>
+            <div class="form-error" id="mt-err"></div>
+            <button class="btn mod-btn">${icon('key', 18)} تعيين كلمة مرور المعلمين</button>
+          </form>
+          <hr class="sep">
+          <form id="mod-own" style="display:grid;gap:12px">
+            <b>تغيير كلمة مرور المشرف</b>
+            <div class="field"><label for="mo-cur">كلمة المرور الحالية</label><input class="input" id="mo-cur" type="password" autocomplete="current-password" required></div>
+            <div class="field"><label for="mo-new">الجديدة (٨ أحرف على الأقل)</label><input class="input" id="mo-new" type="password" autocomplete="new-password" minlength="8" required></div>
+            <div class="form-error" id="mo-err"></div>
+            <button class="btn">${icon('check', 18)} حفظ</button>
+          </form></div>` : ''}
+        <div class="panel" ${isMod() ? 'hidden' : ''}><h2>${icon('key', 20)} تغيير كلمة المرور</h2>
           <form id="pwf" style="display:grid;gap:12px">
             <div class="field"><label for="cur">كلمة المرور الحالية</label><input class="input" id="cur" type="password" autocomplete="current-password" required></div>
             <div class="field"><label for="nw">كلمة المرور الجديدة (٨ أحرف على الأقل)</label><input class="input" id="nw" type="password" autocomplete="new-password" minlength="8" required></div>
@@ -669,8 +702,21 @@ async function viewDashboard() {
           <li>أو اسحب ملفات ومجلدات متعددة من جهازك وأفلتها في الصفحة مباشرة.</li>
           <li>زر سلة المهملات بجانب كل ملف يحذفه مباشرة، ويمكنك تحديد عدة عناصر بالمربعات وحذفها معًا.</li>
           <li>من زر الخيارات ⋮ يمكنك إعادة التسمية والنقل والنسخ.</li>
-          <li>يُنشئ الطلاب حساباتهم بأنفسهم، ويمكنك إدارتها من قسم «حسابات الطلاب».</li></ol></div>
+          <li>يُنشئ الطلاب حساباتهم بأنفسهم، ويمكنك إدارتها من قسم «حسابات الطلاب».</li>
+          ${isMod() ? '<li>بصفتك المشرف ModA: يمكنك حذف حسابات الطلاب وتعيين كلمة مرور المعلمين.</li>' : '<li>حذف حسابات الطلاب متاح للمشرف ModA فقط.</li>'}</ol></div>
       </div></div></div>`;
+  $('#mod-tp')?.addEventListener('submit', async (e) => {
+    e.preventDefault(); $('#mt-err').textContent = '';
+    const ok = await confirmDialog({ title: 'تغيير كلمة مرور المعلمين', okText: 'تعيين', message: 'سيتم تسجيل خروج جميع المعلمين، وسيحتاجون كلمة المرور الجديدة للدخول. هل تريد المتابعة؟' });
+    if (!ok) return;
+    try { await api('/api/mod/teacher-password', { method: 'POST', body: { next: $('#mt-new').value } }); e.target.reset(); toast('تم تعيين كلمة مرور المعلمين الجديدة'); }
+    catch (err) { $('#mt-err').textContent = err.message; }
+  });
+  $('#mod-own')?.addEventListener('submit', async (e) => {
+    e.preventDefault(); $('#mo-err').textContent = '';
+    try { await api('/api/mod/password', { method: 'POST', body: { current: $('#mo-cur').value, next: $('#mo-new').value } }); e.target.reset(); toast('تم تغيير كلمة مرور المشرف'); }
+    catch (err) { $('#mo-err').textContent = err.message; }
+  });
   $('#pwf').onsubmit = async (e) => {
     e.preventDefault(); $('#pwe').textContent = '';
     if ($('#nw').value !== $('#nw2').value) { $('#pwe').textContent = 'كلمتا المرور الجديدتان غير متطابقتين.'; return; }
@@ -702,7 +748,7 @@ async function loadStudents() {
         <a class="av-link" href="#/student/${x.id}">${avatarHTML(x, 40)}</a>
         <div><a class="st-link" href="#/student/${x.id}"><b>${esc(x.name)}</b></a><small>${GRADE_NAMES[x.grade] || ''}${x.rating ? ` · ${'★'.repeat(x.rating)}` : ''} · انضم ${date(x.createdAt)}${x.lastLogin ? ' · آخر دخول ' + date(x.lastLogin) : ''}</small></div>
         <div class="acts"><a class="kebab" href="#/student/${x.id}" title="الدرجات والأعمال" aria-label="درجات وأعمال ${esc(x.name)}">${icon('clipboard', 17)}</a><button class="kebab" data-reset="${x.id}" title="تعيين كلمة مرور جديدة" aria-label="تعيين كلمة مرور جديدة لـ ${esc(x.name)}">${icon('key', 17)}</button>
-          <button class="kebab del" data-sdel="${x.id}" title="حذف الحساب" aria-label="حذف حساب ${esc(x.name)}">${icon('trash', 17)}</button></div></div>`).join('')
+          ${isMod() ? `<button class="kebab del" data-sdel="${x.id}" title="حذف الحساب" aria-label="حذف حساب ${esc(x.name)}">${icon('trash', 17)}</button>` : ''}</div></div>`).join('')
       : `<p class="muted">${list.length ? 'لا توجد نتائج مطابقة.' : 'لم يسجّل أي طالب بعد. يستطيع الطلاب إنشاء حساباتهم من صفحة الدخول.'}</p>`;
   };
   $('#st-q').oninput = draw; $('#st-g').onchange = draw; draw();

@@ -189,7 +189,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   app.get('/api/quizzes', U, wrap((req, res) => {
     const loc = readLoc(req.query);
     if (!AC.canSee(req.session, loc.section)) throw new HttpError(404, 'هذا المحتوى غير متاح لصفّك.');
-    const teacher = req.session.role === 'teacher';
+    const teacher = A.isStaff(req.session);
     const rows = D.db.prepare(`SELECT * FROM quizzes WHERE section = ? AND semester = ? AND category = ? ${teacher ? '' : 'AND published = 1'}
                                ORDER BY created_at DESC, id DESC`).all(loc.section, loc.semester, loc.category);
     const items = rows.map((q) => {
@@ -214,7 +214,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   // ───── عرض اختبار ─────
   app.get('/api/quizzes/:id', U, wrap((req, res) => {
     const quiz = getQuiz(req.params.id);
-    if (req.session.role === 'teacher') return res.json({ quiz: teacherQuizView(quiz) });
+    if (A.isStaff(req.session)) return res.json({ quiz: teacherQuizView(quiz) });
     if (!quiz.published || !AC.canSee(req.session, quiz.section)) throw new HttpError(404, 'الاختبار غير متاح.');
     const sub = D.db.prepare('SELECT * FROM submissions WHERE quiz_id = ? AND student_id = ?').get(quiz.id, req.session.student.id);
     res.json(studentQuizView(quiz, sub));
@@ -429,7 +429,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
 
   // أعداد الاختبارات لكل تصنيف (لعرضها على البطاقات)
   app.get('/api/quiz-counts', U, (req, res) => {
-    const teacher = req.session.role === 'teacher';
+    const teacher = A.isStaff(req.session);
     const f = AC.sectionFilter(req.session);
     res.json({ counts: D.db.prepare(`SELECT section, semester, category, COUNT(*) AS quizzes FROM quizzes WHERE 1 = 1 ${teacher ? '' : 'AND published = 1'}${f.sql}
                                      GROUP BY section, semester, category`).all(...f.params) });

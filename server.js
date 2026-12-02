@@ -81,6 +81,7 @@ app.get('/api/me', (req, res) => {
   const s = A.readSession(req);
   if (!s) return res.json({ role: 'guest' });
   if (s.role === 'teacher') return res.json({ role: 'teacher', name: 'المعلم' });
+  if (s.role === 'moderator') return res.json({ role: 'moderator', name: 'المشرف ModA' });
   const st = D.db.prepare('SELECT * FROM students WHERE id = ?').get(s.student.id);
   const p = require('./src/profile').publicProfile(st);
   res.json({ role: 'student', id: st.id, name: st.name, grade: st.grade, avatar: p.avatar, color1: p.color1 });
@@ -132,8 +133,31 @@ app.post('/api/auth/login', A.loginRateLimit, (req, res) => {
   A.issueSession(res, req);
   res.json({ ok: true, role: 'teacher' });
 });
+// ───────── المشرف ModA ─────────
+app.post('/api/auth/mod-login', A.loginRateLimit, (req, res) => {
+  if (!A.verifyModPassword(req.body?.password)) return res.status(401).json({ error: 'كلمة مرور المشرف غير صحيحة.' });
+  req.resetLoginAttempts();
+  A.issueSession(res, req, 'moderator');
+  res.json({ ok: true, role: 'moderator' });
+});
+// تعيين كلمة مرور جديدة للمعلمين (بدون معرفة القديمة) — يُخرج جميع المعلمين
+app.post('/api/mod/teacher-password', A.requireMod, wrap((req, res) => {
+  const next = String(req.body?.next || '');
+  if (next.length < 8) throw new HttpError(400, 'كلمة مرور المعلمين يجب أن تكون ٨ أحرف على الأقل.');
+  A.setPassword(next);
+  res.json({ ok: true });
+}));
+app.post('/api/mod/password', A.requireMod, wrap((req, res) => {
+  const { current, next } = req.body || {};
+  if (!A.verifyModPassword(current)) throw new HttpError(400, 'كلمة المرور الحالية غير صحيحة.');
+  if (typeof next !== 'string' || next.length < 8) throw new HttpError(400, 'كلمة المرور الجديدة يجب أن تكون ٨ أحرف على الأقل.');
+  A.setModPassword(next);
+  A.issueSession(res, req, 'moderator');
+  res.json({ ok: true });
+}));
 app.post('/api/auth/logout', (req, res) => { A.clearSession(res); res.json({ ok: true }); });
 app.post('/api/auth/password', A.requireTeacher, wrap((req, res) => {
+  if (req.session.role !== 'teacher') throw new HttpError(400, 'استخدم أدوات المشرف لتغيير كلمات المرور.');
   const { current, next } = req.body || {};
   if (!A.verifyPassword(current)) throw new HttpError(400, 'كلمة المرور الحالية غير صحيحة.');
   if (typeof next !== 'string' || next.length < 8) throw new HttpError(400, 'يجب أن تتكون كلمة المرور الجديدة من ٨ أحرف على الأقل.');
@@ -224,7 +248,7 @@ app.post('/api/students/:id/password', T, wrap((req, res) => {
   if (!r.changes) throw new HttpError(404, 'الطالب غير موجود.');
   res.json({ ok: true });
 }));
-app.delete('/api/students/:id', T, wrap((req, res) => {
+app.delete('/api/students/:id', A.requireMod, wrap((req, res) => {
   const id = Number(req.params.id);
   // ملفات الطالب (أعماله وصور إجاباته) تُحذف مع حسابه
   const keys = [

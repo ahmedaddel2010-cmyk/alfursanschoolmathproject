@@ -41,7 +41,7 @@ D.db.exec(`
 module.exports = function registerWorks(app, { HttpError, wrap }) {
   const T = A.requireTeacher;
   const U = A.requireUser;
-  const isTeacher = (req) => req.session.role === 'teacher';
+  const isTeacher = (req) => A.isStaff(req.session);
   const files = (workId) => D.db.prepare('SELECT id, name, ext, size FROM work_files WHERE work_id = ? ORDER BY id').all(workId);
   const pub = (w) => ({
     id: w.id, semester: w.semester, category: w.category, title: w.title, description: w.description || '',
