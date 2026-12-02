@@ -63,6 +63,7 @@ function renderHeader() {
     </form>` : '<span style="flex:1"></span>'}
     <div class="top-actions">
       ${entered ? `<a class="icon-btn mobile-only" href="#/search" aria-label="بحث">${icon('search', 19)}</a>` : ''}
+      <button class="icon-btn" id="qr-btn" aria-label="رمز QR للموقع" title="رمز QR للموقع">${icon('qr', 19)}</button>
       <button class="icon-btn theme-btn" id="theme-btn" aria-label="${dark ? 'الوضع الفاتح' : 'الوضع الداكن'}" title="${dark ? 'الوضع الفاتح' : 'الوضع الداكن'}">${icon(dark ? 'sun' : 'moon', 19)}</button>
       ${isTeacher()
         ? `<span class="role-chip ${isMod() ? 'mod' : ''}">${icon('shield', 15)}<span>${isMod() ? 'مشرف ModA' : 'معلم'}</span></span>
@@ -72,6 +73,7 @@ function renderHeader() {
            <button class="icon-btn" id="logout-btn" aria-label="تسجيل الخروج" title="تسجيل الخروج">${icon('logout', 19)}</button>` : ''}
     </div></div>`;
   $('#theme-btn').onclick = toggleTheme;
+  $('#qr-btn').onclick = showQR;
   $('#logout-btn')?.addEventListener('click', logout);
   $('#top-search')?.addEventListener('submit', (e) => {
     e.preventDefault(); const q = e.target.q.value.trim(); if (q) go(`#/search?q=${encodeURIComponent(q)}`);
@@ -84,6 +86,42 @@ async function logout() {
   state.role = 'guest'; state.name = '';
   toast('تم تسجيل الخروج');
   go('#/login');
+}
+
+// ═════════ رمز QR للموقع ═════════
+const siteUrl = () => `${location.origin}/`;
+function qrSvg(text, cell = 8) {
+  const qr = window.qrcode(0, 'M'); qr.addData(text); qr.make();
+  return qr.createSvgTag({ cellSize: cell, margin: 2, scalable: true });
+}
+function showQR() {
+  const url = siteUrl();
+  const m = modal({
+    title: 'رمز QR لموقع القسم', cls: 'mid',
+    body: `<div class="m-body qr-body">
+      <div class="qr-box" id="qr-box">${qrSvg(url)}</div>
+      <p class="qr-hint">امسح الرمز بكاميرا الجوال لفتح الموقع مباشرة</p>
+      <bdi class="qr-url" dir="ltr">${esc(url)}</bdi></div>`,
+    foot: `<button class="btn" data-copy>${icon('link', 17)} نسخ الرابط</button>
+      <button class="btn" data-dl>${icon('download', 17)} تنزيل الصورة</button>
+      <button class="btn primary" data-full>${icon('maximize', 17)} عرض كبير</button>`,
+  });
+  m.el.querySelector('[data-copy]').onclick = async () => {
+    try { await navigator.clipboard.writeText(url); toast('تم نسخ رابط الموقع'); } catch { toast(url); }
+  };
+  m.el.querySelector('[data-dl]').onclick = () => {
+    const qr = window.qrcode(0, 'M'); qr.addData(url); qr.make();
+    const a = document.createElement('a'); a.href = qr.createDataURL(16, 4); a.download = 'رمز-موقع-قسم-الرياضيات.gif';
+    document.body.append(a); a.click(); a.remove();
+  };
+  m.el.querySelector('[data-full]').onclick = () => {
+    m.close();
+    const f = modal({ title: 'امسح للدخول إلى موقع قسم الرياضيات', cls: 'wide qr-full',
+      body: `<div class="qr-full-body"><div class="qr-box big">${qrSvg(url)}</div>
+        <div class="qr-full-side"><img src="/img/logo.png" alt="" width="160" height="160"><h2>أنشطة قسم الرياضيات</h2>
+        <p>افتح كاميرا الجوال ووجّهها نحو الرمز</p><bdi class="qr-url" dir="ltr">${esc(url)}</bdi></div></div>` });
+    f.el.querySelector('.modal').requestFullscreen?.().catch(() => {});
+  };
 }
 
 // ═════════ أدوات العرض ═════════
@@ -672,6 +710,10 @@ async function viewDashboard() {
         <div class="st-list" id="st-list"><div class="skeleton" style="height:120px"></div></div></div>
       </div>
       <div class="dash-col">
+        <div class="panel qr-panel"><h2>${icon('qr', 20)} رمز QR للموقع</h2>
+          <div class="qr-mini">${qrSvg(siteUrl(), 4)}</div>
+          <p class="muted small">اطبعه أو اعرضه على السبورة ليصل الطلاب إلى الموقع بمسح الرمز.</p>
+          <button class="btn" id="qr-open">${icon('maximize', 17)} عرض وتنزيل</button></div>
         <div class="panel"><h2>${icon('clock', 20)} آخر الملفات المرفوعة</h2><div class="recent" id="recent"><div class="skeleton" style="height:120px"></div></div></div>
         ${isMod() ? `<div class="panel mod-panel"><h2>${icon('shield', 20)} أدوات المشرف ModA</h2>
           <form id="mod-tp" style="display:grid;gap:12px">
@@ -688,14 +730,7 @@ async function viewDashboard() {
             <div class="form-error" id="mo-err"></div>
             <button class="btn">${icon('check', 18)} حفظ</button>
           </form></div>` : ''}
-        <div class="panel" ${isMod() ? 'hidden' : ''}><h2>${icon('key', 20)} تغيير كلمة المرور</h2>
-          <form id="pwf" style="display:grid;gap:12px">
-            <div class="field"><label for="cur">كلمة المرور الحالية</label><input class="input" id="cur" type="password" autocomplete="current-password" required></div>
-            <div class="field"><label for="nw">كلمة المرور الجديدة (٨ أحرف على الأقل)</label><input class="input" id="nw" type="password" autocomplete="new-password" minlength="8" required></div>
-            <div class="field"><label for="nw2">تأكيد كلمة المرور الجديدة</label><input class="input" id="nw2" type="password" autocomplete="new-password" minlength="8" required></div>
-            <div class="form-error" id="pwe"></div>
-            <button class="btn primary">${icon('check', 18)} حفظ كلمة المرور</button>
-          </form></div>
+
         <div class="panel"><h2>${icon('info', 20)} طريقة رفع المحتوى</h2><ol class="tips">
           <li>اختر القسم ثم الفصل الدراسي ثم التصنيف.</li>
           <li>اضغط «رفع مجلد» لرفع مجلد كامل بكل ما فيه من مجلدات فرعية وملفات.</li>
@@ -703,8 +738,9 @@ async function viewDashboard() {
           <li>زر سلة المهملات بجانب كل ملف يحذفه مباشرة، ويمكنك تحديد عدة عناصر بالمربعات وحذفها معًا.</li>
           <li>من زر الخيارات ⋮ يمكنك إعادة التسمية والنقل والنسخ.</li>
           <li>يُنشئ الطلاب حساباتهم بأنفسهم، ويمكنك إدارتها من قسم «حسابات الطلاب».</li>
-          ${isMod() ? '<li>بصفتك المشرف ModA: يمكنك حذف حسابات الطلاب وتعيين كلمة مرور المعلمين.</li>' : '<li>حذف حسابات الطلاب متاح للمشرف ModA فقط.</li>'}</ol></div>
+          ${isMod() ? '<li>بصفتك المشرف ModA: يمكنك حذف حسابات الطلاب وتعيين كلمة مرور المعلمين.</li>' : '<li>حذف حسابات الطلاب وتغيير كلمة مرور المعلمين متاحان للمشرف ModA فقط.</li>'}</ol></div>
       </div></div></div>`;
+  $('#qr-open').onclick = showQR;
   $('#mod-tp')?.addEventListener('submit', async (e) => {
     e.preventDefault(); $('#mt-err').textContent = '';
     const ok = await confirmDialog({ title: 'تغيير كلمة مرور المعلمين', okText: 'تعيين', message: 'سيتم تسجيل خروج جميع المعلمين، وسيحتاجون كلمة المرور الجديدة للدخول. هل تريد المتابعة؟' });
@@ -717,12 +753,6 @@ async function viewDashboard() {
     try { await api('/api/mod/password', { method: 'POST', body: { current: $('#mo-cur').value, next: $('#mo-new').value } }); e.target.reset(); toast('تم تغيير كلمة مرور المشرف'); }
     catch (err) { $('#mo-err').textContent = err.message; }
   });
-  $('#pwf').onsubmit = async (e) => {
-    e.preventDefault(); $('#pwe').textContent = '';
-    if ($('#nw').value !== $('#nw2').value) { $('#pwe').textContent = 'كلمتا المرور الجديدتان غير متطابقتين.'; return; }
-    try { await api('/api/auth/password', { method: 'POST', body: { current: $('#cur').value, next: $('#nw').value } }); e.target.reset(); toast('تم تغيير كلمة المرور بنجاح'); }
-    catch (err) { $('#pwe').textContent = err.message; }
-  };
   try {
     const st = await api('/api/stats');
     $('#stats').innerHTML = [

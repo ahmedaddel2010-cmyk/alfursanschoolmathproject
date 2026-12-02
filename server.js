@@ -156,15 +156,7 @@ app.post('/api/mod/password', A.requireMod, wrap((req, res) => {
   res.json({ ok: true });
 }));
 app.post('/api/auth/logout', (req, res) => { A.clearSession(res); res.json({ ok: true }); });
-app.post('/api/auth/password', A.requireTeacher, wrap((req, res) => {
-  if (req.session.role !== 'teacher') throw new HttpError(400, 'استخدم أدوات المشرف لتغيير كلمات المرور.');
-  const { current, next } = req.body || {};
-  if (!A.verifyPassword(current)) throw new HttpError(400, 'كلمة المرور الحالية غير صحيحة.');
-  if (typeof next !== 'string' || next.length < 8) throw new HttpError(400, 'يجب أن تتكون كلمة المرور الجديدة من ٨ أحرف على الأقل.');
-  A.setPassword(next);
-  A.issueSession(res, req);
-  res.json({ ok: true });
-}));
+// تغيير كلمة مرور المعلمين متاح للمشرف ModA فقط (/api/mod/teacher-password)
 
 // ───────── تصفح المحتوى (للطلاب المسجلين والمعلمين) ─────────
 app.get('/api/nodes', A.requireUser, wrap((req, res) => {
