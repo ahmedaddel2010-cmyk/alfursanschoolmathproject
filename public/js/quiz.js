@@ -346,6 +346,10 @@ function renderTaking({ quiz, mine }) {
     clearTimeout(saveT);
     saveT = setTimeout(() => api(`/api/quizzes/${quiz.id}/save`, { method: 'POST', body: { answers } }).catch(() => {}), 1200);
   };
+  // تمييز الخيار المختار (بديل :has للمتصفحات القديمة)
+  const syncChecked = () => X.main.querySelectorAll('.tq-opt').forEach((l) => { const i = l.querySelector('input'); if (i) l.classList.toggle('checked', i.checked); });
+  syncChecked();
+  $('#take').addEventListener('change', syncChecked);
   $('#take').addEventListener('input', (e) => {
     const t = e.target; if (!t.name) return;
     const q = quiz.questions.find((x) => x.id === t.name); if (!q) return;

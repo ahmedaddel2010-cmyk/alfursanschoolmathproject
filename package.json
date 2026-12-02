@@ -4,7 +4,8 @@
   "description": "موقع قسم الرياضيات — مدارس الفرسان الأهلية",
   "main": "server.js",
   "scripts": {
-    "start": "node --no-warnings server.js"
+    "start": "node --no-warnings server.js",
+    "build": "node build.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -14,5 +15,9 @@
   "engines": {
     "node": ">=22.5"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "acorn": "^8.19.0",
+    "esbuild": "^0.24.2"
+  }
 }

@@ -611,7 +611,7 @@ function pickLocation(node, op) {
     m.el.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => { rows[b.dataset.r].pick(); draw(); });
   };
   $m('[data-up]').onclick = () => {
-    if (st.trail.length) { st.trail.pop(); st.parentId = st.trail.at(-1)?.id ?? null; }
+    if (st.trail.length) { st.trail.pop(); st.parentId = (st.trail.length ? st.trail[st.trail.length - 1].id : null); }
     else if (st.category) st.category = null; else if (st.semester) st.semester = null; else st.section = null;
     draw();
   };
@@ -627,7 +627,7 @@ function pickLocation(node, op) {
   (async () => {
     const d = await api(`/api/nodes/${node.id}`);
     st.trail = d.breadcrumb.filter((b) => b.id !== node.id);
-    st.parentId = st.trail.at(-1)?.id ?? null;
+    st.parentId = (st.trail.length ? st.trail[st.trail.length - 1].id : null);
     draw();
   })().catch(() => draw());
 }
