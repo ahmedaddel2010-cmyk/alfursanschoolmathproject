@@ -2,16 +2,23 @@
 const path = require('path');
 const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
+const ST = require('./storage');
 
-const STORAGE_DIR = path.resolve(process.env.STORAGE_DIR || path.join(__dirname, '..', 'storage'));
-const FILES_DIR = path.join(STORAGE_DIR, 'files');
-const TMP_DIR = path.join(STORAGE_DIR, 'tmp');
-for (const d of [STORAGE_DIR, FILES_DIR, TMP_DIR]) fs.mkdirSync(d, { recursive: true });
+const { STORAGE_DIR, FILES_DIR, TMP_DIR, DB_PATH } = ST;
 
-const db = new DatabaseSync(path.join(STORAGE_DIR, 'data.db'));
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
+// الاتصال الحالي — يمكن إعادة فتحه عند تحميل نسخة أحدث من Netlify Blobs،
+// لذلك تستخدم بقية الملفات "db" هذا الذي يمرّر الأوامر إلى الاتصال الحالي دائمًا.
+let cur = null;
+const db = { prepare: (sql) => cur.prepare(sql), exec: (sql) => cur.exec(sql) };
+const migrations = []; // دوال إنشاء الجداول والترحيل؛ تُعاد بعد كل إعادة فتح
+function migrate(fn) { migrations.push(fn); fn(); }
+function open() {
+  cur = new DatabaseSync(DB_PATH);
+  cur.exec(`PRAGMA journal_mode = ${ST.BLOBS ? 'DELETE' : 'WAL'}; PRAGMA foreign_keys = ON;`);
+  for (const m of migrations) m();
+}
+open();
+migrate(() => db.exec(`
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS nodes (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,10 +89,10 @@ db.exec(`
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_qimg_owner ON quiz_images(quiz_id, student_id, question_id);
-`);
+`));
 
 // ترحيل: حذف عمود اسم المستخدم من قواعد البيانات القديمة مع الإبقاء على الحسابات والتسليمات
-if (db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'username')) {
+migrate(() => { if (db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'username')) {
   db.exec(`
     PRAGMA foreign_keys = OFF;
     BEGIN;
@@ -101,13 +108,13 @@ if (db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'user
     PRAGMA foreign_keys = ON;
   `);
   console.log('• تم ترحيل جدول الطلاب: الدخول الآن بالاسم والصف بدل اسم المستخدم.');
-}
-{
+} });
+migrate(() => {
   const { nameKey } = require('./names');
   const upd = db.prepare('UPDATE students SET name_key = ? WHERE id = ?');
   for (const r of db.prepare(`SELECT id, name FROM students WHERE name_key = ''`).all()) upd.run(nameKey(r.name), r.id);
   db.exec('CREATE INDEX IF NOT EXISTS idx_students_key ON students(name_key, grade)');
-}
+});
 
 const getSetting = (k) => db.prepare('SELECT value FROM settings WHERE key = ?').get(k)?.value;
 const setSetting = (k, v) =>
@@ -190,7 +197,74 @@ function folderStats(id) {
   return { files: all.filter((n) => n.type === 'file').length, size: all.reduce((s, n) => s + (n.size || 0), 0) };
 }
 
+// ───────── الحفظ في Netlify Blobs (وضع Netlify فقط) ─────────
+// كل تعديل يُحفظ قبل إرسال الرد، فلا يُبلَّغ المستخدم بالنجاح إلا بعد حفظ البيانات فعلًا.
+class ConflictError extends Error {
+  constructor() { super('تم تحديث البيانات من نسخة أخرى من الخادم، أعد المحاولة.'); this.status = 503; this.retry = true; }
+}
+const totalChanges = () => cur.prepare('SELECT total_changes() AS c').get().c;
+let saved = 0;        // عدد التعديلات المحفوظة حتى الآن في الاتصال الحالي
+let generation = 0;   // يزيد مع كل إعادة تحميل
+let chain = Promise.resolve();
+const queue = (fn) => { const p = chain.then(fn); chain = p.catch(() => {}); return p; };
+const dirty = () => ST.BLOBS && totalChanges() !== saved;
+
+async function reload(why) {
+  console.log(`• إعادة تحميل قاعدة البيانات من Blobs (${why})`);
+  try { cur.close(); } catch {}
+  await ST.loadDb();
+  open();
+  saved = totalChanges();
+  generation++;
+}
+async function saveNow() {
+  if (!dirty()) return;
+  const target = totalChanges();
+  if (await ST.saveDb(fs.readFileSync(DB_PATH))) { saved = target; return; }
+  await reload('تعارض عند الحفظ');
+  throw new ConflictError();
+}
+// يحفظ التعديلات؛ ويرفض إن أُعيد تحميل البيانات بعد بدء الطلب (لأن تعديلاته ضاعت ويجب إعادته)
+function persist(startGen = generation) {
+  if (!ST.BLOBS) return Promise.resolve();
+  return queue(async () => {
+    await saveNow();
+    if (generation !== startGen) { console.log('• طلب بدأ قبل إعادة التحميل؛ يُطلب إعادته'); throw new ConflictError(); }
+  });
+}
+// يتحقق كل بضع ثوانٍ من أن البيانات المحمّلة هي الأحدث (مثلًا بعد نشر نسخة جديدة من الموقع)
+let lastCheck = Date.now();
+function refresh() {
+  if (!ST.BLOBS || Date.now() - lastCheck < 10000) return Promise.resolve();
+  lastCheck = Date.now();
+  return queue(async () => {
+    if (dirty()) return;
+    const remote = await ST.remoteDbEtag();
+    if (remote && ST.sameEtag(remote, ST.localDbEtag()) === false) await reload('نسخة أحدث');
+  });
+}
+const currentGeneration = () => generation;
+
+// ───────── حذف الملفات غير المستخدمة ─────────
+// قد يشترك أكثر من عنصر في الملف نفسه (مثلًا بعد النسخ)، فلا يُحذف الملف إلا إن لم يعد مستخدمًا
+function keyInUse(key) {
+  return Boolean(db.prepare('SELECT 1 FROM nodes WHERE storage_key = ?').get(key)
+    || db.prepare('SELECT 1 FROM work_files WHERE storage_key = ?').get(key)
+    || db.prepare('SELECT 1 FROM quiz_images WHERE storage_key = ?').get(key)
+    || db.prepare('SELECT 1 FROM students WHERE avatar_key = ? OR banner_key = ?').get(key, key));
+}
+function releaseFiles(keys) {
+  const list = [...new Set(keys.map((k) => (typeof k === 'string' ? k : k?.storage_key)).filter(Boolean))];
+  if (!list.length) return Promise.resolve();
+  const run = async () => {
+    await saveNow(); // نحفظ الحذف أولًا؛ فإن فشل الحفظ لا نحذف ملفات ما زالت مستخدمة
+    for (const k of list) if (!keyInUse(k)) await ST.removeFile(k).catch((e) => console.error('remove failed', k, e.message));
+  };
+  return (ST.BLOBS ? queue(run) : run()).catch(() => {});
+}
+
 module.exports = {
-  db, tx, FILES_DIR, TMP_DIR, STORAGE_DIR, getSetting, setSetting, getNode, listChildren, findChild,
+  db, tx, FILES_DIR, TMP_DIR, STORAGE_DIR, migrate, persist, refresh, currentGeneration, releaseFiles, ConflictError,
+  saveNow: () => queue(saveNow), BLOBS: ST.BLOBS, getSetting, setSetting, getNode, listChildren, findChild,
   uniqueName, insertNode, ensureFolderPath, breadcrumb, descendants, isDescendant, folderStats,
 };

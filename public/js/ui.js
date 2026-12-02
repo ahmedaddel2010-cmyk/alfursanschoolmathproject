@@ -10,9 +10,14 @@ export async function api(url, opts = {}) {
   if (o.body && !(o.body instanceof FormData) && typeof o.body !== 'string') {
     o.body = JSON.stringify(o.body); o.headers['Content-Type'] = 'application/json';
   }
-  let res;
-  try { res = await fetch(url, o); } catch { throw new Error('تعذّر الاتصال بالخادم. تحقق من الاتصال بالإنترنت.'); }
-  const data = await res.json().catch(() => ({}));
+  let res; let data;
+  // إن طلب الخادم إعادة المحاولة (تحديث بيانات لحظي في استضافة Netlify) نعيد الطلب تلقائيًا
+  for (let attempt = 0; ; attempt++) {
+    try { res = await fetch(url, o); } catch { throw new Error('تعذّر الاتصال بالخادم. تحقق من الاتصال بالإنترنت.'); }
+    data = await res.json().catch(() => ({}));
+    if (res.status === 503 && data.retry && attempt < 3) { await new Promise((r) => setTimeout(r, 800 + attempt * 1200)); continue; }
+    break;
+  }
   if (!res.ok) { const e = new Error(data.error || 'حدث خطأ غير متوقع.'); e.status = res.status; throw e; }
   return data;
 }
@@ -126,3 +131,41 @@ function outside(e) { if (openMenu && !openMenu.contains(e.target)) closeMenu();
 export function closeMenu() { openMenu?.remove(); openMenu = null; document.removeEventListener('mousedown', outside); }
 addEventListener('scroll', closeMenu, { passive: true });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+
+// ───────── رفع الملفات الكبيرة على أجزاء ─────────
+// الخادم في Netlify يجب أن يرد خلال ٢٠ ثانية، فالملفات الكبيرة تُرسل على أجزاء صغيرة
+export const CHUNK_OVER = 6 * 1024 * 1024; // الملفات الأكبر من هذا تُرفع على أجزاء
+const CHUNK = 4 * 1024 * 1024;
+function postChunk(blob, id, index, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/chunks');
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Chunk-Index', String(index));
+    if (id) xhr.setRequestHeader('X-Chunk-Id', id);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded); };
+    xhr.onload = () => {
+      let d = {}; try { d = JSON.parse(xhr.responseText); } catch (e) { /* رد غير متوقع */ }
+      if (xhr.status >= 200 && xhr.status < 300 && d.id) resolve(d.id);
+      else { const err = new Error(d.error || `فشل الرفع (${xhr.status})`); err.status = xhr.status; reject(err); }
+    };
+    xhr.onerror = () => { const err = new Error('انقطع الاتصال أثناء الرفع'); err.status = 0; reject(err); };
+    xhr.send(blob);
+  });
+}
+// يرفع الملف ويعيد معرّفه لاستخدامه في طلب الرفع العادي
+export async function sendChunked(file, onProgress = () => {}) {
+  let id = '';
+  for (let i = 0, off = 0; off < file.size || i === 0; i++, off += CHUNK) {
+    const part = file.slice(off, off + CHUNK);
+    for (let attempt = 0; ; attempt++) {
+      try { id = await postChunk(part, id, i, (l) => onProgress(Math.min(1, (off + l) / (file.size || 1)))); break; }
+      catch (e) {
+        if (attempt >= 3 || (e.status >= 400 && e.status < 500)) throw e;
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      }
+    }
+  }
+  onProgress(1);
+  return id;
+}

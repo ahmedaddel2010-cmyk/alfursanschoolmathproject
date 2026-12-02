@@ -5,6 +5,8 @@ const path = require('path');
 const multer = require('multer');
 const S = require('./structure');
 const D = require('./db');
+const ST = require('./storage');
+const C = require('./chunks');
 const A = require('./auth');
 const { ALLOWED, INLINE, checkSignature } = require('./filetypes');
 
@@ -12,7 +14,7 @@ const UPLOAD_CATEGORIES = ['projects', 'activities', 'photos']; // «المشا�
 const MAX_FILES = 10;
 const MAX_MB = Number(process.env.MAX_UPLOAD_MB || 500);
 
-D.db.exec(`
+D.migrate(() => D.db.exec(`
   CREATE TABLE IF NOT EXISTS works (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     student_id  INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
@@ -36,7 +38,7 @@ D.db.exec(`
     storage_key TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_work_files ON work_files(work_id);
-`);
+`));
 
 module.exports = function registerWorks(app, { HttpError, wrap }) {
   const T = A.requireTeacher;
@@ -96,7 +98,11 @@ module.exports = function registerWorks(app, { HttpError, wrap }) {
     res.status(403).json({ error: 'رفع الأعمال متاح للطلاب فقط، ويستطيع المعلم عرضها وتقييمها.' });
   }
 
-  app.post('/api/works', requireStudent, upload.array('files', MAX_FILES), wrap((req, res) => {
+  app.post('/api/works', requireStudent, upload.array('files', MAX_FILES), wrap(async (req, res) => {
+    if (!req.files?.length && req.body?.chunks) { // ملفات كبيرة رُفعت على أجزاء
+      let ids = []; try { ids = JSON.parse(req.body.chunks); } catch {}
+      req.files = (Array.isArray(ids) ? ids : []).slice(0, MAX_FILES).map((id) => C.take(req, id));
+    }
     const tmp = (req.files || []).map((f) => f.path);
     const saved = [];
     try {
@@ -117,22 +123,22 @@ module.exports = function registerWorks(app, { HttpError, wrap }) {
         if (!checkSignature(f.path, ext)) throw new HttpError(415, `«${name}»: محتوى الملف لا يطابق امتداده.`);
         return { f, name, ext };
       });
+      for (const p of prepared) {
+        p.key = `work-${crypto.randomUUID()}.${p.ext}`;
+        await ST.putFile(p.key, p.f.path); saved.push(p.key);
+      }
       const id = D.tx(() => {
         const r = D.db.prepare('INSERT INTO works (student_id, semester, category, title, description) VALUES (?, ?, ?, ?, ?)')
           .run(req.session.student.id, semester, category, title, description);
         const wid = Number(r.lastInsertRowid);
         const ins = D.db.prepare('INSERT INTO work_files (work_id, name, ext, size, storage_key) VALUES (?, ?, ?, ?, ?)');
-        for (const p of prepared) {
-          const key = `work-${crypto.randomUUID()}.${p.ext}`;
-          fs.renameSync(p.f.path, path.join(D.FILES_DIR, key)); saved.push(key);
-          ins.run(wid, p.name, p.ext, p.f.size, key);
-        }
+        for (const p of prepared) ins.run(wid, p.name, p.ext, p.f.size, p.key);
         return wid;
       });
       res.status(201).json({ work: pub(getWork(id)) });
     } catch (e) {
       for (const t of tmp) fs.rm(t, { force: true }, () => {});
-      for (const k of saved) fs.rm(path.join(D.FILES_DIR, k), { force: true }, () => {});
+      D.releaseFiles(saved);
       throw e;
     }
   }));
@@ -143,7 +149,7 @@ module.exports = function registerWorks(app, { HttpError, wrap }) {
     if (w.student_id !== req.session.student.id) throw new HttpError(404, 'العمل غير موجود.');
     const keys = D.db.prepare('SELECT storage_key FROM work_files WHERE work_id = ?').all(w.id);
     D.db.prepare('DELETE FROM works WHERE id = ?').run(w.id);
-    for (const k of keys) fs.rm(path.join(D.FILES_DIR, k.storage_key), { force: true }, () => {});
+    D.releaseFiles(keys);
     res.json({ ok: true });
   }));
 
@@ -158,15 +164,17 @@ module.exports = function registerWorks(app, { HttpError, wrap }) {
   }));
 
   // ───── عرض الملفات ─────
-  function sendWorkFile(req, res, inline) {
+  async function sendWorkFile(req, res, inline) {
     const f = D.db.prepare('SELECT * FROM work_files WHERE id = ?').get(Number(req.params.id));
     if (!f) throw new HttpError(404, 'الملف غير موجود.');
     mustOwnOrTeacher(req, getWork(f.work_id));
+    const file = await ST.filePath(f.storage_key);
+    if (!file) throw new HttpError(404, 'الملف غير موجود على الخادم.');
     const disp = inline && INLINE.has(f.ext) ? 'inline' : 'attachment';
     const ascii = f.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
     res.set({ 'Content-Type': ALLOWED[f.ext], 'Cache-Control': 'private, max-age=300',
       'Content-Disposition': `${disp}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.name)}` });
-    res.sendFile(path.join(D.FILES_DIR, f.storage_key));
+    res.sendFile(file);
   }
   app.get('/api/work-files/:id/view', U, wrap((req, res) => sendWorkFile(req, res, true)));
   app.get('/api/work-files/:id/download', U, wrap((req, res) => sendWorkFile(req, res, false)));

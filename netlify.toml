@@ -1,0 +1,23 @@
+# إعدادات النشر على Netlify — الموقع كاملًا (الواجهة + الخادم + التخزين) بلا Railway
+[build]
+  command = "npm run build"
+  publish = "public"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+# الخادم (netlify/server/index.mjs) يستقبل كل ما ليس ملفًا ثابتًا في public
+[server]
+  region = "fra"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "same-origin"
+    X-Frame-Options = "SAMEORIGIN"
+
+[[headers]]
+  for = "/fonts/*"
+  [headers.values]
+    Cache-Control = "public, max-age=604800"

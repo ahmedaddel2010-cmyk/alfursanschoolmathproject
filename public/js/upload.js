@@ -1,6 +1,6 @@
 // نظام الرفع: ملفات، مجلدات (webkitdirectory)، سحب وإفلات مع الحفاظ على هيكل المجلدات
 import { icon } from './icons.js';
-import { $, esc, fname, num, size, api } from './ui.js';
+import { $, esc, fname, num, size, api, sendChunked, CHUNK_OVER } from './ui.js';
 
 export const ACCEPT = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'png', 'jpg', 'jpeg', 'webp'];
 export const ACCEPT_ATTR = ACCEPT.map((e) => '.' + e).join(',');
@@ -52,20 +52,26 @@ function pump() {
   render();
 }
 
-function start(j) {
+async function start(j) {
   active++; j.status = 'uploading'; j.loaded = 0; j.error = '';
+  let chunk = '';
+  if (j.file.size > CHUNK_OVER) { // ملف كبير: يُرفع على أجزاء أولًا
+    try { chunk = j.chunk || await sendChunked(j.file, (p) => { j.loaded = p * 0.98; schedule(); }); j.chunk = chunk; }
+    catch (e) { j.status = 'error'; j.error = e.message; active--; pump(); return; }
+  }
   const fd = new FormData();
   fd.append('section', j.target.section);
   fd.append('semester', j.target.semester);
   fd.append('category', j.target.category);
   if (j.target.parentId) fd.append('parentId', j.target.parentId);
   fd.append('relativePath', j.rel);
-  fd.append('file', j.file, 'upload');
+  if (chunk) fd.append('chunk', chunk); else fd.append('file', j.file, 'upload');
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/upload');
-  xhr.upload.onprogress = (e) => { if (e.lengthComputable) { j.loaded = e.loaded / e.total; schedule(); } };
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable && !chunk) { j.loaded = e.loaded / e.total; schedule(); } };
   xhr.onload = () => {
     let data = {}; try { data = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status === 503 && data.retry && (j.retries = (j.retries || 0) + 1) <= 3) { j.chunk = ''; active--; setTimeout(() => start(j), 1200); return; }
     if (xhr.status >= 200 && xhr.status < 300) { j.status = 'done'; j.loaded = 1; }
     else { j.status = 'error'; j.error = data.error || `فشل الرفع (${xhr.status})`; }
     finish();

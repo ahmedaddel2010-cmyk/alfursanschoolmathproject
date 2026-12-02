@@ -8,6 +8,7 @@
     "build": "node build.js"
   },
   "dependencies": {
+    "@netlify/blobs": "^11.1.12",
     "bcryptjs": "^3.0.3",
     "express": "^4.22.3",
     "multer": "^2.5.0"

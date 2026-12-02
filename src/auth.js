@@ -112,13 +112,15 @@ function requireUser(req, res, next) {
 
 // حد بسيط لمحاولات الدخول لكل عنوان IP
 const attempts = new Map();
+// في Netlify يصل عنوان الزائر الحقيقي في هذا الترويسة
+const clientIp = (req) => req.headers['x-nf-client-connection-ip'] || req.ip;
 function loginRateLimit(req, res, next) {
   const now = Date.now();
-  const rec = attempts.get(req.ip) || { count: 0, since: now };
+  const rec = attempts.get(clientIp(req)) || { count: 0, since: now };
   if (now - rec.since > 15 * 60e3) { rec.count = 0; rec.since = now; }
   if (rec.count >= 10) return res.status(429).json({ error: 'محاولات كثيرة. يرجى المحاولة بعد ١٥ دقيقة.' });
-  rec.count++; attempts.set(req.ip, rec);
-  req.resetLoginAttempts = () => attempts.delete(req.ip);
+  rec.count++; attempts.set(clientIp(req), rec);
+  req.resetLoginAttempts = () => attempts.delete(clientIp(req));
   next();
 }
 

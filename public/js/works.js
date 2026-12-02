@@ -1,6 +1,6 @@
 // أعمال الطلاب (خاصة بكل طالب + تقييم المعلم) وتقرير الطالب الفردي
 import { icon } from './icons.js';
-import { $, $$, esc, api, num, size, date, fname, fileTypeBadge, toast, modal, confirmDialog } from './ui.js';
+import { $, $$, esc, api, num, size, date, fname, fileTypeBadge, toast, modal, confirmDialog, sendChunked, CHUNK_OVER } from './ui.js';
 import { profileCard, teacherRatingPanel } from './profile.js';
 
 let X;
@@ -99,7 +99,7 @@ function uploadDialog(semester, category, done) {
   $m('#wf-f').onchange = (e) => { picked = [...picked, ...e.target.files].slice(0, 10); e.target.value = ''; drawFiles(); };
   $m('#wf-files').onclick = (e) => { const b = e.target.closest('[data-rm]'); if (b) { picked.splice(Number(b.dataset.rm), 1); drawFiles(); } };
   $m('[data-no]').onclick = () => m.close();
-  $m('#wf').onsubmit = (e) => {
+  $m('#wf').onsubmit = async (e) => {
     e.preventDefault();
     const err = $m('#wf-err'); err.textContent = '';
     if (!$m('#wf-t').value.trim()) { err.textContent = 'اكتب عنوانًا لعملك.'; return; }
@@ -109,8 +109,18 @@ function uploadDialog(semester, category, done) {
     fd.append('semester', semester); fd.append('category', category);
     fd.append('title', $m('#wf-t').value); fd.append('description', $m('#wf-d').value);
     fd.append('names', JSON.stringify(picked.map((f) => f.name)));
-    picked.forEach((f) => fd.append('files', f, 'file'));
     const bar = $m('#wf-bar'); bar.hidden = false;
+    if (picked.some((f) => f.size > CHUNK_OVER)) {
+      // ملفات كبيرة: تُرفع على أجزاء ثم يُرسل العمل بمعرّفاتها
+      const total = picked.reduce((s, f) => s + f.size, 0) || 1; let doneBytes = 0; const ids = [];
+      try {
+        for (const f of picked) {
+          ids.push(await sendChunked(f, (p) => { bar.firstElementChild.style.width = `${((doneBytes + p * f.size) / total) * 95}%`; }));
+          doneBytes += f.size;
+        }
+      } catch (ex) { err.textContent = ex.message; btn.disabled = false; bar.hidden = true; return; }
+      fd.append('chunks', JSON.stringify(ids));
+    } else picked.forEach((f) => fd.append('files', f, 'file'));
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/works');
     xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) bar.firstElementChild.style.width = `${(ev.loaded / ev.total) * 100}%`; };

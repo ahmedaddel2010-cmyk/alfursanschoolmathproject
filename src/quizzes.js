@@ -5,6 +5,7 @@ const path = require('path');
 const multer = require('multer');
 const S = require('./structure');
 const D = require('./db');
+const ST = require('./storage');
 const A = require('./auth');
 const AC = require('./access');
 
@@ -29,14 +30,14 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 5 },
   });
   // حفظ صورة مرفوعة بعد التحقق من أنها صورة فعلًا
-  function storeImage(req, meta) {
+  async function storeImage(req, meta) {
     const tmp = req.file?.path;
     try {
       if (!req.file) throw new HttpError(400, 'لم يتم إرسال صورة.');
       const ext = imageExt(tmp);
       if (!ext) throw new HttpError(415, 'الملف ليس صورة مدعومة (PNG أو JPG أو WEBP).');
       const key = `img-${crypto.randomUUID()}.${ext}`;
-      fs.renameSync(tmp, path.join(D.FILES_DIR, key));
+      await ST.putFile(key, tmp);
       const r = D.db.prepare(`INSERT INTO quiz_images (kind, quiz_id, student_id, question_id, storage_key, mime, size) VALUES (?, ?, ?, ?, ?, ?, ?)`)
         .run(meta.kind, meta.quizId ?? null, meta.studentId ?? null, meta.questionId ?? null, key, IMG_MIME[ext], req.file.size);
       return Number(r.lastInsertRowid);
@@ -44,7 +45,8 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   }
   function removeImages(rows) {
     const del = D.db.prepare('DELETE FROM quiz_images WHERE id = ?');
-    for (const r of rows) { del.run(r.id); fs.rm(path.join(D.FILES_DIR, r.storage_key), { force: true }, () => {}); }
+    for (const r of rows) del.run(r.id);
+    D.releaseFiles(rows);
   }
   // صور الأسئلة غير المستخدمة في أي اختبار (بعد يوم من رفعها، تحسبًا لمحرر لم يُحفظ بعد)
   function cleanupQuestionImages() {
@@ -361,11 +363,11 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   }));
 
   // ───── الصور ─────
-  app.post('/api/quiz-images', T, upload.single('file'), wrap((req, res) => {
-    res.status(201).json({ id: storeImage(req, { kind: 'question' }) });
+  app.post('/api/quiz-images', T, upload.single('file'), wrap(async (req, res) => {
+    res.status(201).json({ id: await storeImage(req, { kind: 'question' }) });
   }));
 
-  app.post('/api/quizzes/:id/answer-images', requireStudent, upload.single('file'), wrap((req, res) => {
+  app.post('/api/quizzes/:id/answer-images', requireStudent, upload.single('file'), wrap(async (req, res) => {
     try {
       const quiz = publishedQuiz(req.params.id, req);
       const sub = studentSub(req, quiz);
@@ -374,7 +376,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
       if (!q || q.type !== 'essay') throw new HttpError(400, 'يمكن إرفاق الصور في الأسئلة المقالية فقط.');
       if ((answerImages(quiz.id, sub.student_id)[q.id] || []).length >= MAX_ANSWER_IMAGES)
         throw new HttpError(400, `الحد الأقصى ${MAX_ANSWER_IMAGES} صور لكل سؤال.`);
-      res.status(201).json({ id: storeImage(req, { kind: 'answer', quizId: quiz.id, studentId: sub.student_id, questionId: q.id }) });
+      res.status(201).json({ id: await storeImage(req, { kind: 'answer', quizId: quiz.id, studentId: sub.student_id, questionId: q.id }) });
     } catch (e) { if (req.file?.path) fs.rm(req.file.path, { force: true }, () => {}); throw e; }
   }));
 
@@ -391,7 +393,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     res.json({ ok: true });
   }));
 
-  app.get('/api/quiz-images/:id', U, wrap((req, res) => {
+  app.get('/api/quiz-images/:id', U, wrap(async (req, res) => {
     const img = D.db.prepare('SELECT * FROM quiz_images WHERE id = ?').get(Number(req.params.id));
     if (!img) throw new HttpError(404, 'الصورة غير موجودة.');
     if (req.session.role === 'student') {
@@ -399,8 +401,10 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
         : Boolean(img.quiz_id && AC.canSee(req.session, D.db.prepare('SELECT section FROM quizzes WHERE id = ? AND published = 1').get(img.quiz_id)?.section || 'none'));
       if (!ok) throw new HttpError(404, 'الصورة غير موجودة.');
     }
+    const file = await ST.filePath(img.storage_key);
+    if (!file) throw new HttpError(404, 'الصورة غير موجودة.');
     res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, max-age=86400', 'Content-Disposition': 'inline' });
-    res.sendFile(path.join(D.FILES_DIR, img.storage_key));
+    res.sendFile(file);
   }));
 
   // ───── تقرير الطالب الفردي (المعلم) ─────

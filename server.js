@@ -1,4 +1,4 @@
-// خادم موقع قسم الرياضيات — Express + SQLite + تخزين ملفات دائم على القرص
+// خادم موقع قسم الرياضيات — Express + SQLite، والتخزين على القرص (Railway) أو Netlify Blobs (Netlify)
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -8,6 +8,7 @@ const multer = require('multer');
 const bcrypt = require('bcryptjs');
 const S = require('./src/structure');
 const D = require('./src/db');
+const ST = require('./src/storage');
 const A = require('./src/auth');
 const AC = require('./src/access');
 
@@ -15,6 +16,29 @@ A.init();
 const app = express();
 app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false);
 app.disable('x-powered-by');
+// في وضع Netlify: نتأكد أن البيانات محدّثة، ونحفظ أي تعديل قبل إرسال الرد
+app.use((req, res, next) => {
+  if (!D.BLOBS) return next();
+  D.refresh().catch((e) => console.error('refresh failed', e.message)).then(() => {
+    const gen = D.currentGeneration();
+    const end = res.end;
+    res.end = function (...args) {
+      res.end = end;
+      D.persist(gen).then(() => end.apply(res, args), (e) => {
+        if (!e.retry) console.error('save failed', e);
+        if (res.headersSent) return end.apply(res, args);
+        const body = JSON.stringify({ error: e.retry ? e.message : 'تعذّر حفظ البيانات، أعد المحاولة.', retry: true });
+        res.statusCode = 503;
+        for (const h of ['Content-Disposition', 'ETag', 'Last-Modified', 'Content-Range']) res.removeHeader(h);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Length', Buffer.byteLength(body));
+        end.call(res, body);
+      });
+      return res;
+    };
+    next();
+  });
+});
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'SAMEORIGIN' });
@@ -201,12 +225,12 @@ app.get('/api/recent', A.requireUser, wrap((req, res) => {
   res.json({ items: rows.map((n) => ({ ...publicNode(n), location: locationLabel(n), path: D.breadcrumb(n.parent_id) })) });
 }));
 
-function sendFile(req, res, inline) {
+async function sendFile(req, res, inline) {
   const n = mustNode(req.params.id);
   mustSee(req, n.section);
   if (n.type !== 'file') throw new HttpError(400, 'العنصر ليس ملفًا.');
-  const full = path.join(D.FILES_DIR, n.storage_key);
-  if (!fs.existsSync(full)) throw new HttpError(404, 'الملف غير موجود على الخادم.');
+  const full = await ST.filePath(n.storage_key);
+  if (!full) throw new HttpError(404, 'الملف غير موجود على الخادم.');
   const disp = inline && INLINE.has(n.ext) ? 'inline' : 'attachment';
   const ascii = n.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
   res.set({
@@ -252,7 +276,7 @@ app.delete('/api/students/:id', A.requireMod, wrap((req, res) => {
   const r = D.db.prepare('DELETE FROM students WHERE id = ?').run(id);
   if (!r.changes) throw new HttpError(404, 'الطالب غير موجود.');
   D.db.prepare(`DELETE FROM quiz_images WHERE kind = 'answer' AND student_id = ?`).run(id);
-  for (const k of keys) fs.rm(path.join(D.FILES_DIR, k.storage_key), { force: true }, () => {});
+  D.releaseFiles(keys);
   res.json({ ok: true });
 }));
 
@@ -283,7 +307,8 @@ const upload = multer({
   limits: { fileSize: MAX_MB * 1024 * 1024, files: 1, fields: 20 },
 });
 
-app.post('/api/upload', T, upload.single('file'), wrap((req, res) => {
+app.post('/api/upload', T, upload.single('file'), wrap(async (req, res) => {
+  if (!req.file && req.body?.chunk) req.file = C.take(req, req.body.chunk); // ملف كبير رُفع على أجزاء
   const tmp = req.file?.path;
   try {
     if (!req.file) throw new HttpError(400, 'لم يتم إرسال أي ملف.');
@@ -298,12 +323,13 @@ app.post('/api/upload', T, upload.single('file'), wrap((req, res) => {
     if (!checkSignature(tmp, ext)) throw new HttpError(415, 'محتوى الملف لا يطابق امتداده.');
 
     const storageKey = `${crypto.randomUUID()}.${ext}`;
-    const node = D.tx(() => {
+    await ST.putFile(storageKey, tmp);
+    let node;
+    try { node = D.tx(() => {
       const folderId = segs.length ? D.ensureFolderPath(loc, parentId, segs) : parentId;
       const name = D.uniqueName(loc, folderId, fileName);
       return D.insertNode({ ...loc, parent_id: folderId, type: 'file', name, ext, mime: ALLOWED[ext], size: req.file.size, storage_key: storageKey });
-    });
-    fs.renameSync(tmp, path.join(D.FILES_DIR, storageKey));
+    }); } catch (e) { D.releaseFiles([storageKey]); throw e; }
     res.status(201).json({ node: publicNode(node) });
   } catch (e) {
     if (tmp) fs.rm(tmp, { force: true }, () => {});
@@ -346,16 +372,11 @@ app.post('/api/nodes/:id/copy', T, wrap((req, res) => {
   const parentId = readParent(loc, req.body.parentId);
   if (parentId && n.type === 'folder' && (parentId === n.id || D.isDescendant(parentId, n.id)))
     throw new HttpError(400, 'لا يمكن نسخ المجلد إلى داخل نفسه.');
-  const copied = [];
-  try {
+  {
+    // النسخة تشترك في الملف المخزَّن نفسه (لا يُحذف الملف إلا بعد حذف كل العناصر التي تستخدمه)
     const root = D.tx(() => {
       const copyRec = (src, targetParent, name) => {
-        let storageKey = null;
-        if (src.type === 'file') {
-          storageKey = `${crypto.randomUUID()}.${src.ext}`;
-          fs.copyFileSync(path.join(D.FILES_DIR, src.storage_key), path.join(D.FILES_DIR, storageKey));
-          copied.push(storageKey);
-        }
+        const storageKey = src.type === 'file' ? src.storage_key : null;
         const c = D.insertNode({ ...loc, parent_id: targetParent, type: src.type, name, ext: src.ext, mime: src.mime, size: src.size, storage_key: storageKey });
         if (src.type === 'folder') {
           for (const child of D.db.prepare('SELECT * FROM nodes WHERE parent_id = ?').all(src.id)) copyRec(child, c.id, child.name);
@@ -365,9 +386,6 @@ app.post('/api/nodes/:id/copy', T, wrap((req, res) => {
       return copyRec(n, parentId, D.uniqueName(loc, parentId, n.name));
     });
     res.status(201).json({ node: publicNode(root) });
-  } catch (e) {
-    for (const k of copied) fs.rm(path.join(D.FILES_DIR, k), { force: true }, () => {});
-    throw e;
   }
 }));
 
@@ -375,7 +393,7 @@ function deleteNodes(ids) {
   const all = new Map();
   for (const id of ids) { const n = D.getNode(Number(id)); if (n) for (const d of D.descendants(n.id)) all.set(d.id, d); }
   D.tx(() => { const del = D.db.prepare('DELETE FROM nodes WHERE id = ?'); for (const id of ids) del.run(Number(id)); }); // الحذف المتسلسل عبر ON DELETE CASCADE
-  for (const f of all.values()) if (f.storage_key) fs.rm(path.join(D.FILES_DIR, f.storage_key), { force: true }, () => {});
+  D.releaseFiles([...all.values()]);
   return all.size;
 }
 app.delete('/api/nodes/:id', T, wrap((req, res) => {
@@ -388,6 +406,10 @@ app.post('/api/nodes/delete', T, wrap((req, res) => {
   res.json({ ok: true, deleted: deleteNodes(ids) });
 }));
 
+// ───────── رفع الملفات الكبيرة على أجزاء ─────────
+const C = require('./src/chunks');
+C.register(app, { HttpError, wrap });
+
 // ───────── الاختبارات الإلكترونية ─────────
 require('./src/quizzes')(app, { HttpError, wrap });
 require('./src/works')(app, { HttpError, wrap });
@@ -395,7 +417,8 @@ require('./src/profile')(app, { HttpError, wrap });
 
 // ───────── الواجهة الأمامية ─────────
 // الكود (HTML/JS/CSS) يُعاد التحقق منه في كل زيارة حتى تظهر التحديثات فورًا؛ الخطوط والصور تُخزَّن طويلًا
-app.use(express.static(path.join(__dirname, 'public'), {
+const PUBLIC_DIR = [process.env.PUBLIC_DIR, typeof __dirname === 'string' && path.join(__dirname, 'public')].find((d) => d && fs.existsSync(path.join(d, 'index.html')));
+if (PUBLIC_DIR) app.use(express.static(PUBLIC_DIR, {
   index: 'index.html',
   setHeaders(res, file) {
     if (/\.(html|js|css)$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
@@ -403,7 +426,10 @@ app.use(express.static(path.join(__dirname, 'public'), {
   },
 }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'المسار غير موجود.' }));
-app.get('*', (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(__dirname, 'public', 'index.html')));
+// في Netlify تُخدَم الواجهة من شبكة Netlify مباشرة، فأي مسار آخر يعود للصفحة الرئيسية
+app.get('*', (req, res) => (PUBLIC_DIR
+  ? res.set('Cache-Control', 'no-cache').sendFile(path.join(PUBLIC_DIR, 'index.html'))
+  : res.redirect('/')));
 
 // معالجة الأخطاء
 app.use((err, req, res, next) => {
@@ -411,7 +437,7 @@ app.use((err, req, res, next) => {
     const msg = err.code === 'LIMIT_FILE_SIZE' ? `حجم الملف يتجاوز الحد المسموح (${MAX_MB} ميجابايت).` : 'خطأ في رفع الملف.';
     return res.status(413).json({ error: msg });
   }
-  if (err.status) return res.status(err.status).json({ error: err.message });
+  if (err.status) return res.status(err.status).json(err.retry ? { error: err.message, retry: true } : { error: err.message });
   console.error(err);
   res.status(500).json({ error: 'حدث خطأ غير متوقع في الخادم.' });
 });
@@ -421,10 +447,14 @@ for (const f of fs.readdirSync(D.TMP_DIR)) fs.rm(path.join(D.TMP_DIR, f), { forc
 
 // نستمع على المنفذ الذي تحدده الاستضافة (PORT)، وعلى 3000 أيضًا في Railway
 // حتى يعمل الرابط سواء وُجّه إلى المنفذ المحقون تلقائيًا أو إلى 3000.
-const PORT = Number(process.env.PORT || 3000);
-const ports = new Set([PORT]);
-if (process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID) ports.add(3000);
-for (const p of ports) {
-  app.listen(p, '0.0.0.0', () => console.log(`✓ Math department site listening on port ${p} — الموقع يعمل على المنفذ ${p}`))
-    .on('error', (e) => console.error(`✗ Could not listen on port ${p}: ${e.message}`));
+module.exports = app;
+// في Netlify تتولى نقطة التشغيل (netlify/server/index.mjs) تشغيل الخادم
+if (process.env.NO_LISTEN !== '1') {
+  const PORT = Number(process.env.PORT || 3000);
+  const ports = new Set([PORT]);
+  if (process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID) ports.add(3000);
+  for (const p of ports) {
+    app.listen(p, '0.0.0.0', () => console.log(`✓ Math department site listening on port ${p} — الموقع يعمل على المنفذ ${p}`))
+      .on('error', (e) => console.error(`✗ Could not listen on port ${p}: ${e.message}`));
+  }
 }

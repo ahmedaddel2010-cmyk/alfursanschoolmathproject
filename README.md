@@ -86,6 +86,21 @@ npm start
 
 ## النشر على الإنترنت
 
+### على Netlify (الموقع كاملًا، بدون Railway)
+الموقع يعمل على **Netlify Server** (خادم Node.js تديره Netlify)، وتُحفظ البيانات في **Netlify Blobs**:
+قاعدة البيانات تُرفع نسخةً كاملة بعد كل تعديل (قبل إرسال الرد)، والملفات المرفوعة تُحفظ هناك أيضًا،
+ويُحتفظ بنسخة احتياطية يومية من قاعدة البيانات لمدة ١٤ يومًا (`backups/` في مخزن `math-db`).
+
+1. في Netlify: **Add new project ← Import an existing project ← GitHub** واختر هذا المستودع.
+2. الإعدادات تُقرأ تلقائيًا من `netlify.toml` (الأمر `npm run build`، والمجلد `public`، و Node 24). اضغط **Deploy**.
+3. كل دفع (push) إلى GitHub ينشر نسخة جديدة تلقائيًا.
+
+ملاحظات:
+- الملفات الكبيرة (أكبر من ٦ ميجابايت) تُرفع على أجزاء تلقائيًا، والحد الأقصى للملف ١٠٠ ميجابايت (`MAX_UPLOAD_MB`).
+- الخطة المجانية في Netlify لها حد شهري (٣٠٠ رصيد): كل نشر جديد ≈ ١٥ رصيدًا، وكل ١ جيجابايت تنزيلات ≈ ٢٠ رصيدًا.
+  إذا نفد الرصيد يتوقف الموقع حتى بداية الشهر التالي، لذا يُفضَّل وضع الفيديوهات الكبيرة على يوتيوب ووضع رابطها.
+- الكود نفسه يعمل على Railway أو أي خادم كما هو (يكتشف وضع Netlify من `netlify/server/index.mjs`).
+
 ### مجانًا على Oracle Cloud (Always Free)
 1. أنشئ خادم Ubuntu 24.04 وافتح المنفذ 80 في Security List (Ingress: 0.0.0.0/0, TCP, 80).
 2. ارفع `math-department.zip` إلى الخادم، ثم نفّذ:
@@ -109,7 +124,7 @@ python3 -m zipfile -e math-department.zip . && bash math-dept/deploy/oracle-setu
 - Railway أو Render أو Fly.io: مع إضافة **Volume/Disk** وتعيين `STORAGE_DIR` إلى مسار القرص.
 - يوجد `Dockerfile` جاهز: `docker build -t math-dept . && docker run -p 3000:3000 -v math-data:/app/storage math-dept`
 
-لا تستخدم استضافات «Serverless» بدون قرص دائم (مثل Vercel أو Netlify) لأن الملفات ستضيع.
+لا تستخدم استضافات «Serverless» بدون قرص دائم (مثل Vercel) لأن الملفات ستضيع — Netlify مدعوم بطريقة خاصة (انظر أعلاه).
 
 ## ملاحظات
 
@@ -123,6 +138,9 @@ server.js            الخادم وواجهات API
 src/structure.js     الأقسام والفصول والتصنيفات
 src/db.js            قاعدة البيانات وشجرة المجلدات
 src/auth.js          المصادقة وكلمات المرور
+src/storage.js       التخزين: قرص محلي أو Netlify Blobs
+src/chunks.js        رفع الملفات الكبيرة على أجزاء
+netlify/server/      نقطة تشغيل الموقع على Netlify
 public/              الواجهة (HTML/CSS/JS) والخطوط والشعار
 storage/             البيانات والملفات المرفوعة (يُنشأ تلقائيًا)
 ```

@@ -6,6 +6,7 @@ const path = require('path');
 const multer = require('multer');
 const bcrypt = require('bcryptjs');
 const D = require('./db');
+const ST = require('./storage');
 const A = require('./auth');
 const N = require('./names');
 
@@ -15,8 +16,10 @@ const COLS = {
   avatar_key: 'TEXT', avatar_mime: 'TEXT', banner_key: 'TEXT', banner_mime: 'TEXT',
   teacher_rating: 'INTEGER', teacher_note: 'TEXT', rated_at: 'TEXT',
 };
-const have = new Set(D.db.prepare('PRAGMA table_info(students)').all().map((c) => c.name));
-for (const [c, t] of Object.entries(COLS)) if (!have.has(c)) D.db.exec(`ALTER TABLE students ADD COLUMN ${c} ${t}`);
+D.migrate(() => {
+  const have = new Set(D.db.prepare('PRAGMA table_info(students)').all().map((c) => c.name));
+  for (const [c, t] of Object.entries(COLS)) if (!have.has(c)) D.db.exec(`ALTER TABLE students ADD COLUMN ${c} ${t}`);
+});
 
 const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
 const LIMIT_MB = { avatar: 4, banner: 8 };
@@ -104,7 +107,7 @@ module.exports = function registerProfile(app, { HttpError, wrap }) {
     limits: { fileSize: LIMIT_MB.banner * 1024 * 1024, files: 1, fields: 2 },
   });
   for (const kind of ['avatar', 'banner']) {
-    app.post(`/api/profile/${kind}`, requireStudent, upload.single('file'), wrap((req, res) => {
+    app.post(`/api/profile/${kind}`, requireStudent, upload.single('file'), wrap(async (req, res) => {
       const tmp = req.file?.path;
       try {
         if (!req.file) throw new HttpError(400, 'لم يتم إرسال صورة.');
@@ -113,25 +116,27 @@ module.exports = function registerProfile(app, { HttpError, wrap }) {
         if (!ext) throw new HttpError(415, 'الملف ليس صورة مدعومة (PNG أو JPG أو WEBP أو GIF).');
         const st = getStudent(req.session.student.id);
         const key = `${kind}-${crypto.randomUUID()}.${ext}`;
-        fs.renameSync(tmp, path.join(D.FILES_DIR, key));
+        await ST.putFile(key, tmp);
         D.db.prepare(`UPDATE students SET ${kind}_key = ?, ${kind}_mime = ? WHERE id = ?`).run(key, MIME[ext], st.id);
-        if (st[`${kind}_key`]) fs.rm(path.join(D.FILES_DIR, st[`${kind}_key`]), { force: true }, () => {});
+        D.releaseFiles([st[`${kind}_key`]]);
         res.json({ profile: publicProfile(getStudent(st.id)) });
       } catch (e) { if (tmp) fs.rm(tmp, { force: true }, () => {}); throw e; }
     }));
     app.delete(`/api/profile/${kind}`, requireStudent, wrap((req, res) => {
       const st = getStudent(req.session.student.id);
-      if (st[`${kind}_key`]) fs.rm(path.join(D.FILES_DIR, st[`${kind}_key`]), { force: true }, () => {});
       D.db.prepare(`UPDATE students SET ${kind}_key = NULL, ${kind}_mime = NULL WHERE id = ?`).run(st.id);
+      D.releaseFiles([st[`${kind}_key`]]);
       res.json({ profile: publicProfile(getStudent(st.id)) });
     }));
     // يراها صاحبها والمعلم فقط
-    app.get(`/api/students/:id/${kind}`, U, wrap((req, res) => {
+    app.get(`/api/students/:id/${kind}`, U, wrap(async (req, res) => {
       const st = getStudent(req.params.id);
       if (!A.isStaff(req.session) && req.session.student.id !== st.id) throw new HttpError(404, 'غير موجود.');
       if (!st[`${kind}_key`]) throw new HttpError(404, 'لا توجد صورة.');
+      const file = await ST.filePath(st[`${kind}_key`]);
+      if (!file) throw new HttpError(404, 'لا توجد صورة.');
       res.set({ 'Content-Type': st[`${kind}_mime`], 'Cache-Control': 'private, max-age=604800' });
-      res.sendFile(path.join(D.FILES_DIR, st[`${kind}_key`]));
+      res.sendFile(file);
     }));
   }
 
