@@ -15,11 +15,11 @@ const store = {
 };
 const isTeacher = () => state.role === 'teacher' || state.role === 'moderator'; // المشرف لديه صلاحيات المعلم
 const isMod = () => state.role === 'moderator';
-const isLogged = () => state.role !== 'guest';
+const isLogged = () => state.role !== 'guest' && state.role !== 'gate'; // gate = أدخل كلمة مرور المعلمين ولم يدخل حسابه بعد
 // الطالب يرى رياضيات صفّه فقط، إضافة إلى القدرات والتحصيلي وأعماله
 const canSeeSection = (id) => isTeacher() || !/^grade-\d$/.test(id) || id === state.grade;
 const visibleSections = () => state.sections.filter((x) => canSeeSection(x.id));
-function applyMe(me) { Object.assign(state, { role: me.role, name: me.name || '', grade: me.grade || null, id: me.id || null, avatar: me.avatar || null, color1: me.color1 || null }); }
+function applyMe(me) { Object.assign(state, { role: me.role, name: me.name || '', username: me.username || '', grade: me.grade || null, id: me.id || null, avatar: me.avatar || null, color1: me.color1 || null }); }
 async function refreshMe() { applyMe(await api('/api/me')); }
 async function loadWorkCounts() { try { state.workCounts = (await api('/api/works/counts')).counts; } catch { state.workCounts = []; } }
 const workCount = (f) => state.workCounts.filter((c) => Object.entries(f).every(([k, v]) => c[k] === v)).reduce((a, c) => a + c.works, 0);
@@ -66,7 +66,7 @@ function renderHeader() {
       <button class="icon-btn" id="qr-btn" aria-label="رمز QR للموقع" title="رمز QR للموقع">${icon('qr', 19)}</button>
       <button class="icon-btn theme-btn" id="theme-btn" aria-label="${dark ? 'الوضع الفاتح' : 'الوضع الداكن'}" title="${dark ? 'الوضع الفاتح' : 'الوضع الداكن'}">${icon(dark ? 'sun' : 'moon', 19)}</button>
       ${isTeacher()
-        ? `<span class="role-chip ${isMod() ? 'mod' : ''}">${icon('shield', 15)}<span>${isMod() ? 'مشرف ModA' : 'معلم'}</span></span>
+        ? `<span class="role-chip ${isMod() ? 'mod' : ''}">${icon('shield', 15)}<span>${isMod() ? 'مشرف ModA' : esc(state.name || 'معلم')}</span></span>
            <a class="icon-btn mobile-only" href="#/dashboard" aria-label="لوحة التحكم">${icon('dashboard', 19)}</a>
            <button class="icon-btn" id="logout-btn" aria-label="تسجيل الخروج" title="تسجيل الخروج">${icon('logout', 19)}</button>`
         : entered ? `<a class="me-chip" href="#/profile" title="حسابي">${avatarHTML(state, 30)}<span>${esc(state.name.split(' ')[0])}</span></a>
@@ -192,6 +192,30 @@ function viewLogin(params) {
         <button class="btn primary" type="submit">${icon('key', 18)} تسجيل الدخول</button>
         <button type="button" class="mod-link" id="mod-open">${icon('shield', 15)} دخول المشرف ModA</button>
       </form>
+      <div class="pw-box tacc-box" id="tacc-box" hidden>
+        <div class="tacc-ok">${icon('check', 16)} كلمة مرور المعلمين صحيحة — الآن ادخل بحسابك الخاص</div>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" data-ttab="login">دخول بحسابي</button>
+          <button type="button" role="tab" data-ttab="register">إنشاء حساب معلم</button>
+        </div>
+        <form id="tl-form" class="stack-form">
+          <div class="field"><label for="tl-u">اسم المستخدم</label><input class="input" id="tl-u" autocomplete="username" dir="ltr" required></div>
+          <div class="field"><label for="tl-p">كلمة المرور</label><input class="input" id="tl-p" type="password" autocomplete="current-password" required></div>
+          <div class="form-error" role="alert"></div>
+          <button class="btn primary" type="submit">${icon('key', 18)} دخول</button>
+          <p class="muted small">أول مرة؟ <a href="#" data-tgo="register">أنشئ حساب معلم</a></p>
+        </form>
+        <form id="tr-form" class="stack-form" hidden>
+          <div class="field"><label for="tr-n">اسمك كما يظهر للطلاب</label><input class="input" id="tr-n" required maxlength="60" placeholder="مثال: أ. محمد العتيبي"></div>
+          <div class="field"><label for="tr-u">اسم المستخدم <span class="muted small">(حروف إنجليزية أو أرقام)</span></label><input class="input" id="tr-u" autocomplete="username" dir="ltr" required placeholder="m.alotaibi"></div>
+          <div class="field"><label for="tr-p">كلمة المرور <span class="muted small">(٦ أحرف على الأقل)</span></label><input class="input" id="tr-p" type="password" autocomplete="new-password" minlength="6" required></div>
+          <div class="field"><label for="tr-p2">تأكيد كلمة المرور</label><input class="input" id="tr-p2" type="password" autocomplete="new-password" minlength="6" required></div>
+          <p class="muted small hint">${icon('info', 14)} ما تضيفه من ملفات وروابط واختبارات يكون باسمك، ولا يستطيع معلم آخر حذفه.</p>
+          <div class="form-error" role="alert"></div>
+          <button class="btn primary" type="submit">${icon('check', 18)} إنشاء الحساب والدخول</button>
+          <p class="muted small">لديك حساب؟ <a href="#" data-tgo="login">ادخل بحسابك</a></p>
+        </form>
+      </div>
       <form class="pw-box mod-box" id="mod-form" hidden>
         <div class="mod-title">${icon('shield', 20)} <b>دخول المشرف ModA</b></div>
         <div class="field"><label for="mpw">كلمة مرور المشرف</label><input class="input" id="mpw" type="password" autocomplete="current-password" required></div>
@@ -204,21 +228,28 @@ function viewLogin(params) {
   $('#mod-close').onclick = () => { $('#mod-form').hidden = true; $('#pw-form').hidden = false; };
 
   const open = (which, tab = 'login') => {
-    $('#stu-box').hidden = which !== 'student'; $('#pw-form').hidden = which !== 'teacher'; $('#mod-form').hidden = true;
+    $('#stu-box').hidden = which !== 'student'; $('#pw-form').hidden = which !== 'teacher' || state.role === 'gate'; $('#mod-form').hidden = true;
+    $('#tacc-box').hidden = which !== 'teacher' || state.role !== 'gate';
     $('#stu').classList.toggle('on', which === 'student'); $('#tea').classList.toggle('on', which === 'teacher');
     $('#stu').setAttribute('aria-expanded', which === 'student'); $('#tea').setAttribute('aria-expanded', which === 'teacher');
     if (which === 'student') {
       $$('.tabs [data-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); });
       $('#stu-login').hidden = tab !== 'login'; $('#stu-reg').hidden = tab !== 'register';
       setTimeout(() => (tab === 'login' ? $('#sl-g') : $('#sr-n')).focus(), 30);
+    } else if (which === 'teacher' && state.role === 'gate') {
+      $$('[data-ttab]').forEach((b) => { b.classList.toggle('on', b.dataset.ttab === tab); b.setAttribute('aria-selected', b.dataset.ttab === tab); });
+      $('#tl-form').hidden = tab !== 'login'; $('#tr-form').hidden = tab !== 'register';
+      setTimeout(() => (tab === 'login' ? $('#tl-u') : $('#tr-n')).focus(), 30);
     } else if (which === 'teacher') setTimeout(() => $('#pw').focus(), 30);
   };
+  $$('[data-ttab]').forEach((b) => b.onclick = () => open('teacher', b.dataset.ttab));
+  $$('[data-tgo]').forEach((a) => a.onclick = (e) => { e.preventDefault(); open('teacher', a.dataset.tgo); });
   $('#stu').onclick = () => open('student');
   $('#tea').onclick = () => open('teacher');
   $$('.tabs [data-tab]').forEach((b) => b.onclick = () => open('student', b.dataset.tab));
   $$('[data-go]').forEach((a) => a.onclick = (e) => { e.preventDefault(); open('student', a.dataset.go); });
   $('#pw-eye').onclick = () => { const i = $('#pw'); i.type = i.type === 'password' ? 'text' : 'password'; };
-  if (mode === 'teacher') open('teacher'); else if (mode) open('student', mode);
+  if (mode === 'teacher' || state.role === 'gate') open('teacher'); else if (mode) open('student', mode);
 
   const submit = (form, fn) => form.onsubmit = async (e) => {
     e.preventDefault();
@@ -240,7 +271,16 @@ function viewLogin(params) {
   submit($('#pw-form'), async () => {
     try { await api('/api/auth/login', { method: 'POST', body: { password: $('#pw').value } }); }
     catch (e) { $('#pw').select(); throw e; }
-    state.role = 'teacher'; state.name = 'المعلم'; toast('تم تسجيل الدخول بنجاح'); go('#/dashboard');
+    state.role = 'gate'; open('teacher');
+  });
+  submit($('#tl-form'), async () => {
+    const r = await api('/api/teachers/login', { method: 'POST', body: { username: $('#tl-u').value, password: $('#tl-p').value } });
+    await refreshMe(); toast(`أهلًا ${r.name}`); go('#/dashboard');
+  });
+  submit($('#tr-form'), async () => {
+    if ($('#tr-p').value !== $('#tr-p2').value) throw new Error('كلمتا المرور غير متطابقتين.');
+    const r = await api('/api/teachers/register', { method: 'POST', body: { name: $('#tr-n').value, username: $('#tr-u').value, password: $('#tr-p').value } });
+    await refreshMe(); toast(`تم إنشاء حسابك، أهلًا ${r.name} 🎉`); go('#/dashboard');
   });
   submit($('#mod-form'), async () => {
     try { await api('/api/auth/mod-login', { method: 'POST', body: { password: $('#mpw').value } }); }
@@ -344,6 +384,10 @@ async function viewSemester(sId, mId) {
 
 // ═════════ متصفح الملفات ═════════
 let browserCtx = null;
+const canEdit = (n) => isTeacher() && n.mine; // المعلم يعدّل ويحذف ما أضافه فقط، والمشرف كل شيء
+const byLine = (n) => (isTeacher() && n.owner ? ` · ${n.mine && !isMod() ? 'أضفته أنت' : 'أضافه ' + esc(n.owner)}` : '');
+const linkHost = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return 'رابط'; } };
+const itemSub = (n) => (n.type === 'folder' ? `مجلد · ${num(n.stats?.files)} ملف` : n.type === 'link' ? `رابط · <bdi>${esc(linkHost(n.url))}</bdi>` : `${esc((n.ext || '').toUpperCase())} · ${size(n.size)}`);
 async function viewBrowser(sId, mId, cId, folderId) {
   const s = sec(sId); const m = sem(mId); const c = cat(sId, cId); if (!s || !m || !c) return notFound();
   if (!canSeeSection(sId)) return notAllowed();
@@ -376,23 +420,24 @@ async function viewBrowser(sId, mId, cId, folderId) {
     } else if (mode === 'grid') {
       box.innerHTML = `<div class="gallery">${items.map((n, i) => `
         <div class="tile ${selected.has(n.id) ? 'picked' : ''}" data-id="${n.id}" style="--i:${i}" tabindex="0" role="button" aria-label="${esc(n.name)}">
-          ${isTeacher() ? `<label class="pick" title="تحديد"><input type="checkbox" data-pick="${n.id}" ${selected.has(n.id) ? 'checked' : ''} aria-label="تحديد ${esc(n.name)}"></label>` : ''}
-          <div class="thumb">${isImage(n) ? `<img loading="lazy" src="/api/files/${n.id}/view" alt="${esc(n.name)}">` : fileTypeBadge(n, true)}</div>
+          ${canEdit(n) ? `<label class="pick" title="تحديد"><input type="checkbox" data-pick="${n.id}" ${selected.has(n.id) ? 'checked' : ''} aria-label="تحديد ${esc(n.name)}"></label>` : ''}
+          <div class="thumb">${isImage(n) ? `<img loading="lazy" src="/api/files/${n.id}/view" alt="${esc(n.name)}">` : n.type === 'link' && n.hasCover ? `<img loading="lazy" src="/api/nodes/${n.id}/cover?v=${esc(n.updatedAt)}" alt="${esc(n.name)}">` : fileTypeBadge(n, true)}
+            ${n.type === 'link' ? `<span class="link-badge">${icon('external', 14)} فتح</span>` : ''}</div>
           <div class="t-info"><div><b title="${esc(n.name)}">${fname(n.name)}</b>
-            <small>${n.type === 'folder' ? `${num(n.stats?.files)} ملف` : size(n.size)}</small></div>
-            ${isTeacher() ? `<button class="kebab del" data-del="${n.id}" aria-label="حذف ${esc(n.name)}" title="حذف">${icon('trash', 17)}</button>` : ''}
+            <small>${n.type === 'folder' ? `${num(n.stats?.files)} ملف` : n.type === 'link' ? `<bdi>${esc(linkHost(n.url))}</bdi>` : size(n.size)}${byLine(n)}</small></div>
+            ${canEdit(n) ? `<button class="kebab del" data-del="${n.id}" aria-label="حذف ${esc(n.name)}" title="حذف">${icon('trash', 17)}</button>` : ''}
             <button class="kebab" data-menu="${n.id}" aria-label="خيارات ${esc(n.name)}">${icon('more', 18)}</button></div>
         </div>`).join('')}</div>${isTeacher() ? dropzoneHTML() : ''}`;
     } else {
       box.innerHTML = `<div class="files ${isTeacher() ? 'can-pick' : ''}" role="table" aria-label="محتويات ${esc(here)}">
-        <div class="f-head" role="row">${isTeacher() ? `<label class="pick-cell"><input type="checkbox" id="pick-all" aria-label="تحديد الكل" ${items.length && items.every((n) => selected.has(n.id)) ? 'checked' : ''}></label>` : ''}<span>الاسم</span><span>الحجم</span><span>تاريخ الإضافة</span><span></span></div>
+        <div class="f-head" role="row">${isTeacher() ? (!items.some(canEdit) ? '<span class="pick-cell"></span>' : '') + (items.some(canEdit) ? `<label class="pick-cell"><input type="checkbox" id="pick-all" aria-label="تحديد الكل" ${items.some(canEdit) && items.filter(canEdit).every((n) => selected.has(n.id)) ? 'checked' : ''}></label>` : '') : ''}<span>الاسم</span><span>الحجم</span><span>تاريخ الإضافة</span><span></span></div>
         ${items.map((n, i) => `<div class="f-row ${selected.has(n.id) ? 'picked' : ''}" data-id="${n.id}" style="--i:${i}" role="row" tabindex="0">
-          ${isTeacher() ? `<label class="pick-cell" title="تحديد"><input type="checkbox" data-pick="${n.id}" ${selected.has(n.id) ? 'checked' : ''} aria-label="تحديد ${esc(n.name)}"></label>` : ''}
+          ${isTeacher() ? (canEdit(n) ? `<label class="pick-cell" title="تحديد"><input type="checkbox" data-pick="${n.id}" ${selected.has(n.id) ? 'checked' : ''} aria-label="تحديد ${esc(n.name)}"></label>` : '<span class="pick-cell"></span>') : ''}
           <div class="f-name">${fileTypeBadge(n)}<div style="min-width:0"><b title="${esc(n.name)}">${fname(n.name)}</b>
-            <small>${n.type === 'folder' ? `مجلد · ${num(n.stats?.files)} ملف` : `${esc((n.ext || '').toUpperCase())} · ${size(n.size)}`}</small></div></div>
-          <span class="f-meta num">${n.type === 'folder' ? size(n.stats?.size) : size(n.size)}</span>
+            <small>${itemSub(n)}${byLine(n)}</small></div></div>
+          <span class="f-meta num">${n.type === 'folder' ? size(n.stats?.size) : n.type === 'link' ? '—' : size(n.size)}</span>
           <span class="f-meta">${date(n.createdAt)}</span>
-          <span class="row-acts">${isTeacher() ? `<button class="kebab del" data-del="${n.id}" aria-label="حذف ${esc(n.name)}" title="حذف">${icon('trash', 17)}</button>` : ''}
+          <span class="row-acts">${canEdit(n) ? `<button class="kebab del" data-del="${n.id}" aria-label="حذف ${esc(n.name)}" title="حذف">${icon('trash', 17)}</button>` : ''}
           <button class="kebab" data-menu="${n.id}" aria-label="خيارات ${esc(n.name)}">${icon('more', 18)}</button></span>
         </div>`).join('')}</div>${isTeacher() ? dropzoneHTML() : ''}`;
     }
@@ -400,7 +445,7 @@ async function viewBrowser(sId, mId, cId, folderId) {
     updateBulk();
   };
   const selected = new Set();
-  const visibleItems = () => { const f = ($('#b-filter')?.value || '').trim().toLowerCase(); return f ? data.items.filter((n) => n.name.toLowerCase().includes(f)) : data.items; };
+  const visibleItems = () => { const f = ($('#b-filter')?.value || '').trim().toLowerCase(); return (f ? data.items.filter((n) => n.name.toLowerCase().includes(f)) : data.items).filter(canEdit); };
   function updateBulk() {
     const bar = $('#bulk'); if (!bar) return;
     bar.hidden = !selected.size;
@@ -423,6 +468,7 @@ async function viewBrowser(sId, mId, cId, folderId) {
         <button class="btn sm primary" id="b-upload">${icon('upload', 17)}<span class="btn-label">رفع ملفات</span></button>
         <button class="btn sm green" id="b-upfolder">${icon('folderUp', 17)}<span class="btn-label">رفع مجلد</span></button>
         <button class="btn sm" id="b-newfolder">${icon('folderPlus', 17)}<span class="btn-label">مجلد جديد</span></button>
+        <button class="btn sm" id="b-link">${icon('link', 17)}<span class="btn-label">إضافة رابط</span></button>
         <button class="btn sm" id="b-pickall" title="تحديد الكل">${icon('check', 17)}<span class="btn-label">تحديد الكل</span></button>
         <input type="file" id="in-files" multiple accept="${Up.ACCEPT_ATTR}" hidden>
         <input type="file" id="in-folder" webkitdirectory directory multiple hidden>` : `<span class="pill">${icon('eye', 14)} وضع التصفح</span>`}
@@ -476,7 +522,7 @@ async function viewBrowser(sId, mId, cId, folderId) {
       catch (e) { toast(e.message, 'err'); }
     };
   }
-  function openItem(n) { if (n.type === 'folder') go(`${base}/${n.id}`); else preview(n); }
+  function openItem(n) { if (n.type === 'folder') go(`${base}/${n.id}`); else if (n.type === 'link') openLink(n); else preview(n); }
 
   if (isTeacher()) {
     const target = () => ({ ...loc, parentId: browserCtx.parentId, label: browserCtx.label });
@@ -488,6 +534,7 @@ async function viewBrowser(sId, mId, cId, folderId) {
       if (!entries.length) toast('المجلد المختار فارغ', 'err'); else Up.enqueue(entries, target());
       e.target.value = '';
     };
+    $('#b-link').onclick = () => linkDialog(null, { ...loc, parentId: browserCtx.parentId });
     $('#b-newfolder').onclick = () => promptDialog({
       title: 'مجلد جديد', label: 'اسم المجلد', value: 'مجلد جديد', okText: 'إنشاء',
       action: async (name) => { await api('/api/folders', { method: 'POST', body: { ...loc, parentId: browserCtx.parentId, name } }); toast('تم إنشاء المجلد'); refresh(); },
@@ -529,18 +576,85 @@ Up.setOnBatchDone(() => { if (location.hash.startsWith('#/s/') || location.hash.
 function itemMenu(anchor, n) {
   const items = [];
   if (n.type === 'folder') items.push({ icon: 'folderOpen', label: 'فتح', run: () => go(`${href('s', n.section, n.semester, n.category)}/${n.id}`) });
-  else {
+  else if (n.type === 'link') {
+    items.push({ icon: 'external', label: 'فتح الرابط', run: () => openLink(n) });
+    items.push({ icon: 'copy', label: 'نسخ الرابط', run: () => copyText(n.url) });
+  } else {
     items.push({ icon: 'eye', label: 'معاينة', run: () => preview(n) });
     items.push({ icon: 'download', label: 'تنزيل', run: () => download(n) });
   }
-  if (isTeacher()) {
+  if (canEdit(n)) {
     items.push('-',
-      { icon: 'edit', label: 'إعادة تسمية', run: () => rename(n) },
+      n.type === 'link' ? { icon: 'edit', label: 'تعديل الرابط', run: () => linkDialog(n) } : { icon: 'edit', label: 'إعادة تسمية', run: () => rename(n) },
       { icon: 'move', label: 'نقل إلى…', run: () => pickLocation(n, 'move') },
       { icon: 'copy', label: 'نسخ إلى…', run: () => pickLocation(n, 'copy') },
       '-', { icon: 'trash', label: 'حذف', danger: true, run: () => remove(n) });
+  } else if (isTeacher()) {
+    items.push('-', { icon: 'copy', label: 'نسخ إلى…', run: () => pickLocation(n, 'copy') });
+    if (n.owner) items.push({ icon: 'lock', label: `من إضافة ${n.owner}`, run: () => toast(`لا يمكنك تعديل أو حذف ما أضافه ${n.owner}.`, 'err') });
   }
   popMenu(anchor, items);
+}
+function openLink(n) {
+  const w = window.open(n.url, '_blank', 'noopener');
+  if (!w) location.href = n.url; // إن منع المتصفح النوافذ المنبثقة
+}
+function copyText(t) {
+  const done = () => toast('تم نسخ الرابط');
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(t).then(done, () => prompt('انسخ الرابط:', t));
+  else prompt('انسخ الرابط:', t);
+}
+// نافذة إضافة/تعديل رابط: اسم + صورة + رابط
+function linkDialog(n, target) {
+  let file = null; let removeCover = false;
+  const coverSrc = () => (file ? URL.createObjectURL(file) : n?.hasCover && !removeCover ? `/api/nodes/${n.id}/cover?v=${encodeURIComponent(n.updatedAt)}` : '');
+  const m = modal({
+    title: n ? 'تعديل الرابط' : 'إضافة رابط',
+    body: `<form id="lk" class="stack-form" novalidate>
+      <div class="field"><label for="lk-n">الاسم</label><input class="input" id="lk-n" required maxlength="200" placeholder="مثال: كتاب الرياضيات - الفصل الأول" value="${esc(n?.name || '')}"></div>
+      <div class="field"><label for="lk-u">الرابط</label><input class="input" id="lk-u" dir="ltr" required placeholder="https://drive.google.com/…" value="${esc(n?.url || '')}"></div>
+      <div class="field"><label>الصورة <span class="muted small">(اختيارية — تظهر للطلاب ويفتح الرابط عند الضغط عليها)</span></label>
+        <div class="lk-cover"><div class="lk-prev" id="lk-prev"></div>
+          <div class="lk-btns"><label class="btn sm">${icon('image', 16)} اختيار صورة<input type="file" id="lk-f" accept="image/png,image/jpeg,image/webp" hidden></label>
+          <button type="button" class="btn sm ghost" id="lk-rm">${icon('x', 16)} إزالة الصورة</button></div></div></div>
+      <p class="muted small hint">${icon('info', 14)} لروابط Google Drive: اجعل الملف «يمكن لأي شخص لديه الرابط العرض».</p>
+      <div class="form-error" id="lk-err" role="alert"></div></form>`,
+    foot: `<button class="btn" data-no>إلغاء</button><button class="btn primary" data-ok>${icon('check', 17)} ${n ? 'حفظ' : 'إضافة'}</button>`,
+  });
+  const $m = (q) => m.el.querySelector(q);
+  const drawPrev = () => {
+    const src = coverSrc();
+    $m('#lk-prev').innerHTML = src ? `<img src="${src}" alt="">` : `<span class="muted small">${icon('link', 26)}<br>بدون صورة</span>`;
+    $m('#lk-rm').hidden = !src;
+  };
+  drawPrev();
+  $m('#lk-f').onchange = (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    if (f.size > 8 * 1024 * 1024) { $m('#lk-err').textContent = 'حجم الصورة كبير (الحد ٨ ميجابايت).'; return; }
+    file = f; removeCover = false; $m('#lk-err').textContent = ''; drawPrev();
+  };
+  $m('#lk-rm').onclick = () => { file = null; removeCover = true; drawPrev(); };
+  $m('[data-no]').onclick = () => m.close();
+  const submit = async () => {
+    const err = $m('#lk-err'); err.textContent = '';
+    const name = $m('#lk-n').value.trim(); const url = $m('#lk-u').value.trim();
+    if (!name) { err.textContent = 'اكتب اسمًا للرابط.'; return; }
+    if (!url) { err.textContent = 'الصق الرابط.'; return; }
+    const fd = new FormData();
+    fd.append('name', name); fd.append('url', url);
+    if (n) { if (removeCover) fd.append('removeCover', '1'); }
+    else Object.entries(target).forEach(([k, v]) => fd.append(k, v == null ? '' : v));
+    if (file) fd.append('cover', file, 'cover');
+    const btn = $m('[data-ok]'); btn.disabled = true;
+    try {
+      await api(n ? `/api/links/${n.id}` : '/api/links', { method: n ? 'PATCH' : 'POST', body: fd });
+      m.close(); toast(n ? 'تم حفظ الرابط' : 'تمت إضافة الرابط'); refresh();
+    } catch (e) { err.textContent = e.message; btn.disabled = false; }
+  };
+  $m('[data-ok]').onclick = submit;
+  $m('#lk').onsubmit = (e) => { e.preventDefault(); submit(); };
+  setTimeout(() => $m('#lk-n').focus(), 30);
 }
 function download(n) {
   const a = document.createElement('a'); a.href = `/api/files/${n.id}/download`; a.download = n.name; document.body.append(a); a.click(); a.remove();
@@ -560,6 +674,7 @@ async function remove(n) {
 
 // ═════════ المعاينة ═════════
 function preview(n) {
+  if (n.type === 'link') return openLink(n);
   const url = `/api/files/${n.id}/view`;
   const canPdf = n.ext === 'pdf'; const img = isImage(n);
   const m = modal({
@@ -714,6 +829,16 @@ async function viewDashboard() {
           <div class="qr-mini">${qrSvg(siteUrl(), 4)}</div>
           <p class="muted small">اطبعه أو اعرضه على السبورة ليصل الطلاب إلى الموقع بمسح الرمز.</p>
           <button class="btn" id="qr-open">${icon('maximize', 17)} عرض وتنزيل</button></div>
+        ${state.role === 'teacher' ? `<div class="panel"><h2>${icon('user', 20)} حسابي</h2>
+          <p class="muted small" style="margin-top:0">${esc(state.name)} · اسم المستخدم: <bdi dir="ltr">${esc(state.username || '')}</bdi></p>
+          <form id="my-pw" style="display:grid;gap:12px">
+            <div class="field"><label for="mp-cur">كلمة المرور الحالية</label><input class="input" id="mp-cur" type="password" autocomplete="current-password" required></div>
+            <div class="field"><label for="mp-new">كلمة المرور الجديدة (٦ أحرف على الأقل)</label><input class="input" id="mp-new" type="password" autocomplete="new-password" minlength="6" required></div>
+            <div class="form-error" id="mp-err"></div>
+            <button class="btn">${icon('key', 18)} تغيير كلمة المرور</button>
+          </form></div>` : ''}
+        ${isMod() ? `<div class="panel mod-panel" id="teachers-panel"><h2>${icon('teacher', 20)} حسابات المعلمين <span class="pill" id="t-count">…</span></h2>
+          <div class="st-list" id="t-list"><div class="skeleton" style="height:80px"></div></div></div>` : ''}
         <div class="panel"><h2>${icon('clock', 20)} آخر الملفات المرفوعة</h2><div class="recent" id="recent"><div class="skeleton" style="height:120px"></div></div></div>
         ${isMod() ? `<div class="panel mod-panel"><h2>${icon('shield', 20)} أدوات المشرف ModA</h2>
           <form id="mod-tp" style="display:grid;gap:12px">
@@ -737,10 +862,18 @@ async function viewDashboard() {
           <li>أو اسحب ملفات ومجلدات متعددة من جهازك وأفلتها في الصفحة مباشرة.</li>
           <li>زر سلة المهملات بجانب كل ملف يحذفه مباشرة، ويمكنك تحديد عدة عناصر بالمربعات وحذفها معًا.</li>
           <li>من زر الخيارات ⋮ يمكنك إعادة التسمية والنقل والنسخ.</li>
+          <li>زر «إضافة رابط» يضيف عنصرًا باسم وصورة، وعند الضغط عليه يُفتح الرابط (مثل ملف على Google Drive) في نافذة جديدة.</li>
+          <li>ما تضيفه يكون باسمك: يمكنك تعديله وحذفه، ولا يستطيع معلم آخر حذفه (والعكس).</li>
           <li>يُنشئ الطلاب حساباتهم بأنفسهم، ويمكنك إدارتها من قسم «حسابات الطلاب».</li>
           ${isMod() ? '<li>بصفتك المشرف ModA: يمكنك حذف حسابات الطلاب وتعيين كلمة مرور المعلمين.</li>' : '<li>حذف حسابات الطلاب وتغيير كلمة مرور المعلمين متاحان للمشرف ModA فقط.</li>'}</ol></div>
       </div></div></div>`;
   $('#qr-open').onclick = showQR;
+  $('#my-pw')?.addEventListener('submit', async (e) => {
+    e.preventDefault(); $('#mp-err').textContent = '';
+    try { await api('/api/teachers/me/password', { method: 'POST', body: { current: $('#mp-cur').value, next: $('#mp-new').value } }); e.target.reset(); toast('تم تغيير كلمة المرور'); }
+    catch (err) { $('#mp-err').textContent = err.message; }
+  });
+  if (isMod()) loadTeachers();
   $('#mod-tp')?.addEventListener('submit', async (e) => {
     e.preventDefault(); $('#mt-err').textContent = '';
     const ok = await confirmDialog({ title: 'تغيير كلمة مرور المعلمين', okText: 'تعيين', message: 'سيتم تسجيل خروج جميع المعلمين، وسيحتاجون كلمة المرور الجديدة للدخول. هل تريد المتابعة؟' });
@@ -765,6 +898,33 @@ async function viewDashboard() {
       ${fileTypeBadge(n)}<div><b>${fname(n.name)}</b><small>${esc(n.location.section)} · ${esc(n.location.category)} · ${date(n.createdAt)}</small></div></a>`).join('')
       : '<p class="muted">لم يتم رفع أي ملفات بعد.</p>';
   } catch (e) { if (e.status === 401) { state.role = 'guest'; go('#/login?teacher=1'); } else toast(e.message, 'err'); }
+}
+
+async function loadTeachers() {
+  let list = [];
+  try { list = (await api('/api/teachers')).teachers; } catch (e) { $('#t-list').innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  $('#t-count').textContent = num(list.length);
+  const draw = () => {
+    $('#t-list').innerHTML = list.length ? list.map((t) => `<div class="st-row">
+        <span class="t-av">${icon('teacher', 20)}</span>
+        <div><b>${esc(t.name)}</b><small><bdi dir="ltr">${esc(t.username)}</bdi> · ${num(t.items)} ملف ورابط · ${num(t.quizzes)} اختبار${t.lastLogin ? ' · آخر دخول ' + date(t.lastLogin) : ''}</small></div>
+        <div class="acts"><button class="kebab" data-treset="${t.id}" title="تعيين كلمة مرور جديدة" aria-label="كلمة مرور جديدة لـ ${esc(t.name)}">${icon('key', 17)}</button>
+          <button class="kebab del" data-tdel="${t.id}" title="حذف الحساب" aria-label="حذف حساب ${esc(t.name)}">${icon('trash', 17)}</button></div></div>`).join('')
+      : '<p class="muted">لم ينشئ أي معلم حسابًا بعد. ينشئ المعلم حسابه من صفحة الدخول بعد إدخال كلمة مرور المعلمين.</p>';
+  };
+  draw();
+  $('#t-list').onclick = async (e) => {
+    const r = e.target.closest('[data-treset]'); const d = e.target.closest('[data-tdel]');
+    const t = list.find((x) => x.id === Number((r || d)?.dataset.treset || (r || d)?.dataset.tdel));
+    if (r && t) promptDialog({ title: `كلمة مرور جديدة لـ ${t.name}`, label: 'كلمة المرور الجديدة (٦ أحرف على الأقل)', value: '', okText: 'حفظ',
+      action: async (pw) => { await api(`/api/teachers/${t.id}/password`, { method: 'POST', body: { password: pw } }); toast('تم تغيير كلمة مرور المعلم'); } });
+    if (d && t) {
+      if (!(await confirmDialog({ title: 'حذف حساب معلم', danger: true, okText: 'حذف الحساب',
+        message: `هل تريد حذف حساب «${esc(t.name)}»؟ ستبقى ملفاته واختباراته في الموقع، ويمكنك أنت فقط حذفها بعد ذلك.` }))) return;
+      try { await api(`/api/teachers/${t.id}`, { method: 'DELETE' }); toast('تم حذف الحساب'); list = list.filter((x) => x.id !== t.id); $('#t-count').textContent = num(list.length); draw(); }
+      catch (err) { toast(err.message, 'err'); }
+    }
+  };
 }
 
 async function loadStudents() {

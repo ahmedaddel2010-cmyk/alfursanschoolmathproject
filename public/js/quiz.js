@@ -68,7 +68,7 @@ export async function quizPanel(box, loc) {
     const meta = `${num(q.count)} سؤال · ${fmt(q.max)} درجة · ${mins(q.timeLimit)}`;
     let side;
     if (teacher) {
-      side = `${q.published ? `<span class="pill green">منشور</span>` : `<span class="pill">مسودة</span>`}
+      side = `${q.owner ? `<span class="pill">${icon('user', 13)} ${q.mine && X.state.role === 'teacher' ? 'اختبارك' : esc(q.owner)}</span>` : ''}${q.published ? `<span class="pill green">منشور</span>` : `<span class="pill">مسودة</span>`}
         <span class="pill">${icon('users', 13)} ${num(q.submissions)} تسليم</span>
         ${q.pendingGrading ? `<span class="pill warn">${num(q.pendingGrading)} بانتظار التصحيح</span>` : ''}`;
     } else if (q.myStatus === 'submitted') {
@@ -88,8 +88,10 @@ export async function quizPanel(box, loc) {
 export async function viewQuizEditor({ id, loc }) {
   if (!X.isTeacher()) return X.go('#/login?teacher=1');
   let q;
-  if (id) q = (await api(`/api/quizzes/${id}`)).quiz;
-  else {
+  if (id) {
+    q = (await api(`/api/quizzes/${id}`)).quiz;
+    if (!q.mine) return X.notFound(`هذا الاختبار من إضافة ${q.owner || 'المشرف'}، ولا يمكنك تعديله.`);
+  } else {
     if (!X.cat(loc.section, loc.category)?.quizzes || !X.sem(loc.semester)) return X.notFound();
     q = { ...loc, title: '', description: '', timeLimit: 0, published: false, showAnswers: false,
       questions: [{ id: uid(), type: 'mcq', text: '', options: ['', '', '', ''], correct: null, points: 1 }] };
@@ -452,10 +454,10 @@ async function viewQuizManage(id) {
     <div class="page-head"><div class="ph-ic">${icon('exam', 30)}</div>
       <div class="grow"><h1>${esc(quiz.title)}</h1>
         <p>${num(quiz.questions.length)} سؤال · ${fmt(quiz.max)} درجة · ${mins(quiz.timeLimit)} · ${quiz.published ? '<span class="pill green">منشور للطلاب</span>' : '<span class="pill">مسودة</span>'}</p></div>
-      <div class="ph-acts">
+      <div class="ph-acts">${quiz.mine ? `
         <a class="btn" href="#/quiz/${quiz.id}/edit">${icon('edit', 17)} تعديل</a>
         <button class="btn ${quiz.published ? '' : 'green'}" id="qm-pub">${icon(quiz.published ? 'eyeOff' : 'eye', 17)} ${quiz.published ? 'إلغاء النشر' : 'نشر للطلاب'}</button>
-        <button class="btn danger" id="qm-del">${icon('trash', 17)} حذف</button>
+        <button class="btn danger" id="qm-del">${icon('trash', 17)} حذف</button>` : `<span class="pill">${icon('lock', 13)} من إضافة ${esc(quiz.owner || 'المشرف')}</span>`}
       </div></div>
     <div class="stats">
       <div class="stat"><span class="s-ic">${icon('users', 24)}</span><div><b>${num(done.length)}</b><span>طالب سلّم الاختبار</span></div></div>
@@ -478,11 +480,11 @@ async function viewQuizManage(id) {
       ${quiz.questions.map((q, i) => reviewQuestion(q, i, undefined, undefined, true)).join('')}</details>
   </div>`;
 
-  $('#qm-pub').onclick = async () => {
+  if (quiz.mine) $('#qm-pub').onclick = async () => {
     try { await api(`/api/quizzes/${quiz.id}/publish`, { method: 'PATCH', body: { published: !quiz.published } }); toast(quiz.published ? 'تم إلغاء النشر' : 'تم نشر الاختبار للطلاب'); X.route(); }
     catch (e) { toast(e.message, 'err'); }
   };
-  $('#qm-del').onclick = async () => {
+  if (quiz.mine) $('#qm-del').onclick = async () => {
     const ok = await confirmDialog({ title: 'حذف الاختبار', danger: true, okText: 'حذف نهائي',
       message: `سيتم حذف «${esc(quiz.title)}» وجميع تسليمات الطلاب (${num(submissions.length)}) نهائيًا. لا يمكن التراجع.` });
     if (!ok) return;

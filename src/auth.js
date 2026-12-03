@@ -35,6 +35,9 @@ const secret = () => (process.env.SESSION_SECRET || getSetting('session_secret')
 const sign = (data) => crypto.createHmac('sha256', secret()).update(data).digest('base64url');
 
 const isStaff = (s) => s?.role === 'teacher' || s?.role === 'moderator';
+// هل يملك صاحب الجلسة هذا العنصر؟ المشرف يملك كل شيء، والمعلم يملك ما أضافه فقط
+const owns = (s, ownerId) => s?.role === 'moderator' || (s?.role === 'teacher' && ownerId != null && ownerId === s.tid);
+const ownerIdOf = (s) => (s?.role === 'teacher' ? s.tid : null);
 
 function setPassword(plain) {
   setSetting('teacher_password_hash', bcrypt.hashSync(plain, 12));
@@ -53,20 +56,44 @@ function verifyPassword(plain) {
   return bcrypt.compareSync(String(plain || ''), getSetting('teacher_password_hash'));
 }
 
-// student = صف من جدول الطلاب، أو 'moderator' للمشرف، أو لا شيء لجلسة المعلم
-function issueSession(res, req, student) {
-  const data = student === 'moderator'
+// who = صف من جدول الطلاب، أو 'moderator' للمشرف، أو 'gate' لمن أدخل كلمة مرور المعلمين ولم يدخل حسابه بعد،
+// أو { teacher: صف من جدول المعلمين } لجلسة معلم بحسابه الخاص
+function issueSession(res, req, who) {
+  const pv = getSetting('password_version');
+  const data = who === 'moderator'
     ? { role: 'moderator', mv: getSetting('mod_password_version'), exp: Date.now() + SESSION_HOURS * 3600e3 }
-    : student
-      ? { role: 'student', sid: student.id, tv: student.token_version, exp: Date.now() + 30 * 24 * 3600e3 }
-      : { role: 'teacher', pv: getSetting('password_version'), exp: Date.now() + SESSION_HOURS * 3600e3 };
+    : who === 'gate'
+      ? { role: 'gate', pv, exp: Date.now() + 30 * 60e3 }
+      : who?.teacher
+        ? { role: 'teacher', tid: who.teacher.id, tv: who.teacher.token_version, pv, exp: Date.now() + SESSION_HOURS * 3600e3 }
+        : { role: 'student', sid: who.id, tv: who.token_version, exp: Date.now() + 30 * 24 * 3600e3 };
   const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
   res.cookie(COOKIE, `${payload}.${sign(payload)}`, {
     httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: data.exp - Date.now(), path: '/',
   });
 }
 
+// جلسة "البوابة": أدخل كلمة مرور المعلمين المشتركة، وعليه الآن الدخول بحسابه أو إنشاء حساب
+function readGate(req) {
+  const s = readRaw(req);
+  return s && (s.role === 'gate' || s.role === 'teacher') && s.pv === getSetting('password_version') ? s : null;
+}
 function readSession(req) {
+  const s = readRaw(req);
+  if (!s) return null;
+  if (s.role === 'teacher') {
+    if (s.pv !== getSetting('password_version')) return null;
+    const t = db.prepare('SELECT id, name, username, token_version FROM teachers WHERE id = ?').get(s.tid);
+    return t && t.token_version === s.tv ? { ...s, teacher: t } : null; // حذف الحساب أو تغيير كلمة مروره يُنهي الجلسة
+  }
+  if (s.role === 'moderator') return s.mv === getSetting('mod_password_version') ? s : null;
+  if (s.role === 'student') {
+    const st = db.prepare('SELECT id, name, grade, token_version FROM students WHERE id = ?').get(s.sid);
+    return st && st.token_version === s.tv ? { ...s, student: st } : null; // حذف الحساب أو تغيير كلمة مروره يُنهي الجلسة
+  }
+  return null;
+}
+function readRaw(req) {
   const raw = parseCookies(req.headers.cookie)[COOKIE];
   if (!raw || !raw.includes('.')) return null;
   const [payload, sig] = raw.split('.');
@@ -74,14 +101,7 @@ function readSession(req) {
   if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
   try {
     const s = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (s.exp < Date.now()) return null;
-    if (s.role === 'teacher') return s.pv === getSetting('password_version') ? s : null;
-    if (s.role === 'moderator') return s.mv === getSetting('mod_password_version') ? s : null;
-    if (s.role === 'student') {
-      const st = db.prepare('SELECT id, name, grade, token_version FROM students WHERE id = ?').get(s.sid);
-      return st && st.token_version === s.tv ? { ...s, student: st } : null; // حذف الحساب أو تغيير كلمة مروره يُنهي الجلسة
-    }
-    return null;
+    return s.exp < Date.now() ? null : s;
   } catch { return null; }
 }
 
@@ -124,4 +144,4 @@ function loginRateLimit(req, res, next) {
   next();
 }
 
-module.exports = { init, verifyPassword, setPassword, verifyModPassword, setModPassword, isStaff, issueSession, readSession, clearSession, requireTeacher, requireMod, requireUser, loginRateLimit };
+module.exports = { readGate, owns, ownerIdOf, init, verifyPassword, setPassword, verifyModPassword, setModPassword, isStaff, issueSession, readSession, clearSession, requireTeacher, requireMod, requireUser, loginRateLimit };

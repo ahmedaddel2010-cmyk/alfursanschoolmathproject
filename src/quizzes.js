@@ -181,7 +181,13 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     return { quiz: base, mine };
   }
 
-  const teacherQuizView = (quiz) => ({
+  // المعلم يعدّل ويحذف اختباراته فقط؛ المشرف يدير الجميع
+  const ownerName = (id) => (id ? D.db.prepare('SELECT name FROM teachers WHERE id = ?').get(id)?.name || 'معلم محذوف' : null);
+  function mustOwnQuiz(req, quiz) {
+    if (!A.owns(req.session, quiz.owner_id)) throw new HttpError(403, `هذا الاختبار من إضافة ${ownerName(quiz.owner_id) || 'المشرف'}، ولا يمكنك تعديله.`);
+  }
+  const teacherQuizView = (quiz, req) => ({
+    owner: ownerName(quiz.owner_id), mine: A.owns(req?.session, quiz.owner_id),
     id: quiz.id, title: quiz.title, description: quiz.description, timeLimit: quiz.time_limit, published: Boolean(quiz.published),
     showAnswers: Boolean(quiz.show_answers), section: quiz.section, semester: quiz.semester, category: quiz.category,
     questions: quiz.questions, max: maxScore(quiz), createdAt: quiz.created_at, updatedAt: quiz.updated_at,
@@ -202,6 +208,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
       if (teacher) {
         const subs = D.db.prepare(`SELECT * FROM submissions WHERE quiz_id = ? AND status = 'submitted'`).all(q.id);
         o.submissions = subs.length;
+        o.owner = ownerName(q.owner_id); o.mine = A.owns(req.session, q.owner_id);
         o.pendingGrading = subs.filter((s) => grade(q, s).pending > 0).length;
       } else {
         const sub = D.db.prepare('SELECT * FROM submissions WHERE quiz_id = ? AND student_id = ?').get(q.id, req.session.student.id);
@@ -216,7 +223,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   // ───── عرض اختبار ─────
   app.get('/api/quizzes/:id', U, wrap((req, res) => {
     const quiz = getQuiz(req.params.id);
-    if (A.isStaff(req.session)) return res.json({ quiz: teacherQuizView(quiz) });
+    if (A.isStaff(req.session)) return res.json({ quiz: teacherQuizView(quiz, req) });
     if (!quiz.published || !AC.canSee(req.session, quiz.section)) throw new HttpError(404, 'الاختبار غير متاح.');
     const sub = D.db.prepare('SELECT * FROM submissions WHERE quiz_id = ? AND student_id = ?').get(quiz.id, req.session.student.id);
     res.json(studentQuizView(quiz, sub));
@@ -226,20 +233,21 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
   app.post('/api/quizzes', T, wrap((req, res) => {
     const loc = readLoc(req.body);
     const q = readQuiz(req.body);
-    const r = D.db.prepare(`INSERT INTO quizzes (section, semester, category, title, description, time_limit, published, show_answers, questions)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(loc.section, loc.semester, loc.category, q.title, q.description, q.timeLimit, q.published, q.showAnswers, JSON.stringify(q.questions));
+    const r = D.db.prepare(`INSERT INTO quizzes (section, semester, category, title, description, time_limit, published, show_answers, questions, owner_id)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(loc.section, loc.semester, loc.category, q.title, q.description, q.timeLimit, q.published, q.showAnswers, JSON.stringify(q.questions), A.ownerIdOf(req.session));
     linkImages(Number(r.lastInsertRowid), q.questions);
-    res.status(201).json({ quiz: teacherQuizView(getQuiz(Number(r.lastInsertRowid))) });
+    res.status(201).json({ quiz: teacherQuizView(getQuiz(Number(r.lastInsertRowid)), req) });
   }));
 
   app.put('/api/quizzes/:id', T, wrap((req, res) => {
     const old = getQuiz(req.params.id);
+    mustOwnQuiz(req, old);
     const q = readQuiz(req.body);
     D.db.prepare(`UPDATE quizzes SET title = ?, description = ?, time_limit = ?, published = ?, show_answers = ?, questions = ?, updated_at = datetime('now') WHERE id = ?`)
       .run(q.title, q.description, q.timeLimit, q.published, q.showAnswers, JSON.stringify(q.questions), old.id);
     linkImages(old.id, q.questions); cleanupQuestionImages();
-    res.json({ quiz: teacherQuizView(getQuiz(old.id)) });
+    res.json({ quiz: teacherQuizView(getQuiz(old.id), req) });
   }));
 
   function linkImages(quizId, questions) {
@@ -249,12 +257,14 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
 
   app.patch('/api/quizzes/:id/publish', T, wrap((req, res) => {
     const q = getQuiz(req.params.id);
+    mustOwnQuiz(req, q);
     D.db.prepare(`UPDATE quizzes SET published = ?, updated_at = datetime('now') WHERE id = ?`).run(req.body?.published ? 1 : 0, q.id);
     res.json({ ok: true });
   }));
 
   app.delete('/api/quizzes/:id', T, wrap((req, res) => {
     const q = getQuiz(req.params.id);
+    mustOwnQuiz(req, q);
     D.db.prepare('DELETE FROM quizzes WHERE id = ?').run(q.id);
     removeImages(D.db.prepare(`SELECT * FROM quiz_images WHERE kind = 'answer' AND quiz_id = ?`).all(q.id));
     cleanupQuestionImages();
@@ -266,7 +276,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     const rows = D.db.prepare(`SELECT s.*, st.name, st.grade FROM submissions s JOIN students st ON st.id = s.student_id
                                WHERE s.quiz_id = ? ORDER BY s.submitted_at IS NULL, s.submitted_at DESC`).all(quiz.id);
     res.json({
-      quiz: teacherQuizView(quiz),
+      quiz: teacherQuizView(quiz, req),
       submissions: rows.map((s) => {
         const g = grade(quiz, s);
         return { id: s.id, studentId: s.student_id, name: s.name, grade: s.grade, status: s.status, late: Boolean(s.late),
@@ -281,7 +291,7 @@ module.exports = function registerQuizzes(app, { HttpError, wrap }) {
     const quiz = getQuiz(s.quiz_id);
     const g = grade(quiz, s);
     res.json({
-      quiz: teacherQuizView(quiz),
+      quiz: teacherQuizView(quiz, req),
       submission: { id: s.id, name: s.name, grade: s.grade, status: s.status, late: Boolean(s.late),
         startedAt: s.started_at, submittedAt: s.submitted_at, answers: json(s.answers, {}), essayScores: json(s.essay_scores, {}), images: answerImages(quiz.id, s.student_id),
         feedback: s.feedback || '', ...g },

@@ -26,18 +26,31 @@ migrate(() => db.exec(`
     semester    TEXT NOT NULL,
     category    TEXT NOT NULL,
     parent_id   INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
-    type        TEXT NOT NULL CHECK (type IN ('folder','file')),
+    type        TEXT NOT NULL CHECK (type IN ('folder','file','link')),
     name        TEXT NOT NULL,
     ext         TEXT,
     mime        TEXT,
     size        INTEGER DEFAULT 0,
     storage_key TEXT,
+    owner_id    INTEGER,
+    url         TEXT,
+    cover_key   TEXT,
+    cover_mime  TEXT,
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_nodes_loc ON nodes(section, semester, category, parent_id);
   CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id);
   CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
+  CREATE TABLE IF NOT EXISTS teachers (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    last_login    TEXT
+  );
   CREATE TABLE IF NOT EXISTS students (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL,
@@ -91,6 +104,44 @@ migrate(() => db.exec(`
   CREATE INDEX IF NOT EXISTS idx_qimg_owner ON quiz_images(quiz_id, student_id, question_id);
 `));
 
+// ترحيل: إضافة الروابط وملكية المعلم لجدول العناصر (يتطلب إعادة بناء الجدول بسبب قيد CHECK)
+migrate(() => {
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'nodes'").get()?.sql || '';
+  if (sql.includes("'link'")) return;
+  cur.exec(`PRAGMA foreign_keys = OFF; BEGIN;
+    CREATE TABLE nodes_new (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    section     TEXT NOT NULL,
+    semester    TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    parent_id   INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
+    type        TEXT NOT NULL CHECK (type IN ('folder','file','link')),
+    name        TEXT NOT NULL,
+    ext         TEXT,
+    mime        TEXT,
+    size        INTEGER DEFAULT 0,
+    storage_key TEXT,
+    owner_id    INTEGER,
+    url         TEXT,
+    cover_key   TEXT,
+    cover_mime  TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO nodes_new (id, section, semester, category, parent_id, type, name, ext, mime, size, storage_key, created_at, updated_at)
+      SELECT id, section, semester, category, parent_id, type, name, ext, mime, size, storage_key, created_at, updated_at FROM nodes;
+    DROP TABLE nodes;
+    ALTER TABLE nodes_new RENAME TO nodes;
+    CREATE INDEX IF NOT EXISTS idx_nodes_loc ON nodes(section, semester, category, parent_id);
+    CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
+    COMMIT; PRAGMA foreign_keys = ON;`);
+  console.log('• تم ترحيل جدول العناصر: دعم الروابط وملكية المعلمين.');
+});
+migrate(() => {
+  if (!db.prepare('PRAGMA table_info(quizzes)').all().some((c) => c.name === 'owner_id')) db.exec('ALTER TABLE quizzes ADD COLUMN owner_id INTEGER');
+});
+
 // ترحيل: حذف عمود اسم المستخدم من قواعد البيانات القديمة مع الإبقاء على الحسابات والتسليمات
 migrate(() => { if (db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'username')) {
   db.exec(`
@@ -129,7 +180,7 @@ const getNode = (id) => db.prepare('SELECT * FROM nodes WHERE id = ?').get(id);
 
 function listChildren(loc, parentId) {
   const sql = `SELECT * FROM nodes WHERE section = ? AND semester = ? AND category = ? AND parent_id IS ?
-               ORDER BY type DESC, name COLLATE NOCASE`;
+               ORDER BY type = 'folder' DESC, name COLLATE NOCASE`;
   return db.prepare(sql).all(loc.section, loc.semester, loc.category, parentId ?? null);
 }
 
@@ -158,20 +209,21 @@ function uniqueName(loc, parentId, name, excludeId = -1) {
 }
 
 function insertNode(n) {
-  const r = db.prepare(`INSERT INTO nodes (section, semester, category, parent_id, type, name, ext, mime, size, storage_key)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(n.section, n.semester, n.category, n.parent_id ?? null, n.type, n.name, n.ext ?? null, n.mime ?? null, n.size ?? 0, n.storage_key ?? null);
+  const r = db.prepare(`INSERT INTO nodes (section, semester, category, parent_id, type, name, ext, mime, size, storage_key, owner_id, url, cover_key, cover_mime)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(n.section, n.semester, n.category, n.parent_id ?? null, n.type, n.name, n.ext ?? null, n.mime ?? null, n.size ?? 0, n.storage_key ?? null,
+      n.owner_id ?? null, n.url ?? null, n.cover_key ?? null, n.cover_mime ?? null);
   return getNode(Number(r.lastInsertRowid));
 }
 
 // ينشئ مسار مجلدات (أو يعيد الموجود منها) ويعيد معرّف آخر مجلد
-function ensureFolderPath(loc, parentId, segments) {
+function ensureFolderPath(loc, parentId, segments, ownerId = null) {
   let current = parentId ?? null;
   for (const seg of segments) {
     const existing = findChild(loc, current, seg, 'folder');
     if (existing) { current = existing.id; continue; }
     const name = uniqueName(loc, current, seg); // لو وُجد ملف بنفس الاسم
-    current = insertNode({ ...loc, parent_id: current, type: 'folder', name }).id;
+    current = insertNode({ ...loc, parent_id: current, type: 'folder', name, owner_id: ownerId }).id;
   }
   return current;
 }
@@ -194,7 +246,7 @@ function isDescendant(candidateId, ancestorId) {
 
 function folderStats(id) {
   const all = descendants(id).filter((n) => n.id !== id);
-  return { files: all.filter((n) => n.type === 'file').length, size: all.reduce((s, n) => s + (n.size || 0), 0) };
+  return { files: all.filter((n) => n.type !== 'folder').length, size: all.reduce((s, n) => s + (n.size || 0), 0) };
 }
 
 // ───────── الحفظ في Netlify Blobs (وضع Netlify فقط) ─────────
@@ -248,7 +300,7 @@ const currentGeneration = () => generation;
 // ───────── حذف الملفات غير المستخدمة ─────────
 // قد يشترك أكثر من عنصر في الملف نفسه (مثلًا بعد النسخ)، فلا يُحذف الملف إلا إن لم يعد مستخدمًا
 function keyInUse(key) {
-  return Boolean(db.prepare('SELECT 1 FROM nodes WHERE storage_key = ?').get(key)
+  return Boolean(db.prepare('SELECT 1 FROM nodes WHERE storage_key = ? OR cover_key = ?').get(key, key)
     || db.prepare('SELECT 1 FROM work_files WHERE storage_key = ?').get(key)
     || db.prepare('SELECT 1 FROM quiz_images WHERE storage_key = ?').get(key)
     || db.prepare('SELECT 1 FROM students WHERE avatar_key = ? OR banner_key = ?').get(key, key));

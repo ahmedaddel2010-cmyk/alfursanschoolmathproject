@@ -11,6 +11,8 @@ const D = require('./src/db');
 const ST = require('./src/storage');
 const A = require('./src/auth');
 const AC = require('./src/access');
+const { AsyncLocalStorage } = require('async_hooks');
+const reqCtx = new AsyncLocalStorage(); // لمعرفة صاحب الطلب داخل publicNode
 
 A.init();
 const app = express();
@@ -39,6 +41,7 @@ app.use((req, res, next) => {
     next();
   });
 });
+app.use((req, res, next) => reqCtx.run(req, next));
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'SAMEORIGIN' });
@@ -90,11 +93,15 @@ function locationLabel(n) {
   const sec = S.findSection(n.section); const sem = S.findSemester(n.semester); const cat = S.findCategory(n.section, n.category);
   return { section: sec?.title, semester: sem?.title, category: cat?.title };
 }
+const teacherName = (id) => (id ? D.db.prepare('SELECT name FROM teachers WHERE id = ?').get(id)?.name || 'معلم محذوف' : null);
 function publicNode(n, withStats = false) {
+  const sess = reqCtx.getStore()?.session;
   const o = {
     id: n.id, type: n.type, name: n.name, ext: n.ext, size: n.size, parentId: n.parent_id,
     section: n.section, semester: n.semester, category: n.category, createdAt: n.created_at, updatedAt: n.updated_at,
   };
+  if (n.type === 'link') { o.url = n.url; o.hasCover = Boolean(n.cover_key); }
+  if (A.isStaff(sess)) { o.owner = teacherName(n.owner_id); o.mine = A.owns(sess, n.owner_id); }
   if (withStats && n.type === 'folder') o.stats = D.folderStats(n.id);
   return o;
 }
@@ -103,8 +110,8 @@ function publicNode(n, withStats = false) {
 app.get('/api/structure', (req, res) => res.json({ sections: S.SECTIONS, semesters: S.SEMESTERS }));
 app.get('/api/me', (req, res) => {
   const s = A.readSession(req);
-  if (!s) return res.json({ role: 'guest' });
-  if (s.role === 'teacher') return res.json({ role: 'teacher', name: 'المعلم' });
+  if (!s) return res.json({ role: A.readGate(req) ? 'gate' : 'guest' });
+  if (s.role === 'teacher') return res.json({ role: 'teacher', id: s.teacher.id, name: s.teacher.name, username: s.teacher.username });
   if (s.role === 'moderator') return res.json({ role: 'moderator', name: 'المشرف ModA' });
   const st = D.db.prepare('SELECT * FROM students WHERE id = ?').get(s.student.id);
   const p = require('./src/profile').publicProfile(st);
@@ -154,9 +161,72 @@ app.post('/api/students/login', A.loginRateLimit, wrap((req, res) => {
 app.post('/api/auth/login', A.loginRateLimit, (req, res) => {
   if (!A.verifyPassword(req.body?.password)) return res.status(401).json({ error: 'كلمة المرور غير صحيحة.' });
   req.resetLoginAttempts();
-  A.issueSession(res, req);
-  res.json({ ok: true, role: 'teacher' });
+  A.issueSession(res, req, 'gate'); // الخطوة الثانية: الدخول بحساب المعلم الخاص أو إنشاء حساب
+  res.json({ ok: true, role: 'gate' });
 });
+
+// ───────── حسابات المعلمين ─────────
+// لا يمكن إنشاء حساب أو الدخول إليه إلا بعد إدخال كلمة مرور المعلمين المشتركة
+const USERNAME = /^[A-Za-z0-9_.-]{3,24}$/;
+const publicTeacher = (t) => ({
+  id: t.id, name: t.name, username: t.username, createdAt: t.created_at, lastLogin: t.last_login,
+  items: D.db.prepare("SELECT COUNT(*) AS c FROM nodes WHERE owner_id = ? AND type != 'folder'").get(t.id).c,
+  quizzes: D.db.prepare('SELECT COUNT(*) AS c FROM quizzes WHERE owner_id = ?').get(t.id).c,
+});
+function mustGate(req) {
+  if (!A.readGate(req)) throw new HttpError(401, 'أدخل كلمة مرور المعلمين أولًا.');
+}
+app.post('/api/teachers/register', A.loginRateLimit, wrap((req, res) => {
+  mustGate(req);
+  const name = String(req.body?.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+  if (name.length < 3) throw new HttpError(400, 'اكتب اسمك كما سيظهر للطلاب (٣ أحرف على الأقل).');
+  if (!USERNAME.test(username)) throw new HttpError(400, 'اسم المستخدم من ٣ إلى ٢٤ حرفًا إنجليزيًا أو رقمًا (مسموح . _ -).');
+  if (password.length < 6) throw new HttpError(400, 'كلمة المرور يجب أن تكون ٦ أحرف على الأقل.');
+  if (D.db.prepare('SELECT 1 FROM teachers WHERE username = ?').get(username)) throw new HttpError(409, 'اسم المستخدم مستخدم من قبل، اختر اسمًا آخر.');
+  const r = D.db.prepare(`INSERT INTO teachers (name, username, password_hash, last_login) VALUES (?, ?, ?, datetime('now'))`)
+    .run(name, username, bcrypt.hashSync(password, 10));
+  const t = D.db.prepare('SELECT * FROM teachers WHERE id = ?').get(Number(r.lastInsertRowid));
+  A.issueSession(res, req, { teacher: t });
+  res.status(201).json({ ok: true, role: 'teacher', name: t.name });
+}));
+app.post('/api/teachers/login', A.loginRateLimit, wrap((req, res) => {
+  mustGate(req);
+  const t = D.db.prepare('SELECT * FROM teachers WHERE username = ?').get(String(req.body?.username || '').trim());
+  if (!t || !bcrypt.compareSync(String(req.body?.password || ''), t.password_hash))
+    throw new HttpError(401, 'اسم المستخدم أو كلمة المرور غير صحيحة.');
+  req.resetLoginAttempts();
+  D.db.prepare(`UPDATE teachers SET last_login = datetime('now') WHERE id = ?`).run(t.id);
+  A.issueSession(res, req, { teacher: t });
+  res.json({ ok: true, role: 'teacher', name: t.name });
+}));
+app.post('/api/teachers/me/password', A.requireTeacher, wrap((req, res) => {
+  if (req.session.role !== 'teacher') throw new HttpError(400, 'هذه العملية لحسابات المعلمين.');
+  const t = D.db.prepare('SELECT * FROM teachers WHERE id = ?').get(req.session.tid);
+  if (!bcrypt.compareSync(String(req.body?.current || ''), t.password_hash)) throw new HttpError(400, 'كلمة المرور الحالية غير صحيحة.');
+  const next = String(req.body?.next || '');
+  if (next.length < 6) throw new HttpError(400, 'كلمة المرور الجديدة يجب أن تكون ٦ أحرف على الأقل.');
+  D.db.prepare('UPDATE teachers SET password_hash = ?, token_version = token_version + 1 WHERE id = ?').run(bcrypt.hashSync(next, 10), t.id);
+  A.issueSession(res, req, { teacher: D.db.prepare('SELECT * FROM teachers WHERE id = ?').get(t.id) });
+  res.json({ ok: true });
+}));
+app.get('/api/teachers', A.requireMod, (req, res) => {
+  res.json({ teachers: D.db.prepare('SELECT * FROM teachers ORDER BY name').all().map(publicTeacher) });
+});
+app.post('/api/teachers/:id/password', A.requireMod, wrap((req, res) => {
+  const pw = String(req.body?.password || '');
+  if (pw.length < 6) throw new HttpError(400, 'كلمة المرور يجب أن تكون ٦ أحرف على الأقل.');
+  const r = D.db.prepare('UPDATE teachers SET password_hash = ?, token_version = token_version + 1 WHERE id = ?').run(bcrypt.hashSync(pw, 10), Number(req.params.id));
+  if (!r.changes) throw new HttpError(404, 'الحساب غير موجود.');
+  res.json({ ok: true });
+}));
+// حذف حساب معلم: يبقى ما أضافه في الموقع، ولا يستطيع حذفه بعد ذلك إلا المشرف
+app.delete('/api/teachers/:id', A.requireMod, wrap((req, res) => {
+  const r = D.db.prepare('DELETE FROM teachers WHERE id = ?').run(Number(req.params.id));
+  if (!r.changes) throw new HttpError(404, 'الحساب غير موجود.');
+  res.json({ ok: true });
+}));
 // ───────── المشرف ModA ─────────
 app.post('/api/auth/mod-login', A.loginRateLimit, (req, res) => {
   if (!A.verifyModPassword(req.body?.password)) return res.status(401).json({ error: 'كلمة مرور المشرف غير صحيحة.' });
@@ -202,7 +272,7 @@ app.get('/api/nodes/:id', A.requireUser, wrap((req, res) => {
 
 app.get('/api/counts', A.requireUser, wrap((req, res) => {
   const f = AC.sectionFilter(req.session);
-  const rows = D.db.prepare(`SELECT section, semester, category, COUNT(*) AS files FROM nodes WHERE type = 'file'${f.sql}
+  const rows = D.db.prepare(`SELECT section, semester, category, COUNT(*) AS files FROM nodes WHERE type != 'folder'${f.sql}
                              GROUP BY section, semester, category`).all(...f.params);
   res.json({ counts: rows });
 }));
@@ -220,7 +290,7 @@ app.get('/api/search', A.requireUser, wrap((req, res) => {
 
 app.get('/api/recent', A.requireUser, wrap((req, res) => {
   const f = AC.sectionFilter(req.session);
-  const rows = D.db.prepare(`SELECT * FROM nodes WHERE type = 'file'${f.sql} ORDER BY created_at DESC, id DESC LIMIT ?`)
+  const rows = D.db.prepare(`SELECT * FROM nodes WHERE type != 'folder'${f.sql} ORDER BY created_at DESC, id DESC LIMIT ?`)
     .all(...f.params, Math.min(Number(req.query.limit) || 12, 50));
   res.json({ items: rows.map((n) => ({ ...publicNode(n), location: locationLabel(n), path: D.breadcrumb(n.parent_id) })) });
 }));
@@ -248,8 +318,8 @@ const T = A.requireTeacher;
 
 app.get('/api/stats', T, wrap((req, res) => {
   const t = D.db.prepare(`SELECT
-      SUM(type = 'file') AS files, SUM(type = 'folder') AS folders, COALESCE(SUM(size), 0) AS bytes FROM nodes`).get();
-  const bySection = D.db.prepare(`SELECT section, COUNT(*) AS files FROM nodes WHERE type = 'file' GROUP BY section`).all();
+      SUM(type != 'folder') AS files, SUM(type = 'folder') AS folders, COALESCE(SUM(size), 0) AS bytes FROM nodes`).get();
+  const bySection = D.db.prepare(`SELECT section, COUNT(*) AS files FROM nodes WHERE type != 'folder' GROUP BY section`).all();
   const students = D.db.prepare('SELECT COUNT(*) AS c FROM students').get().c;
   res.json({ files: t.files || 0, folders: t.folders || 0, bytes: t.bytes || 0, students, bySection });
 }));
@@ -285,7 +355,7 @@ app.post('/api/folders', T, wrap((req, res) => {
   const parentId = readParent(loc, req.body.parentId);
   const name = cleanName(req.body.name);
   if (D.findChild(loc, parentId, name, 'folder')) throw new HttpError(409, 'يوجد مجلد بالاسم نفسه في هذا المكان.');
-  const node = D.insertNode({ ...loc, parent_id: parentId, type: 'folder', name: D.uniqueName(loc, parentId, name) });
+  const node = D.insertNode({ ...loc, parent_id: parentId, type: 'folder', name: D.uniqueName(loc, parentId, name), owner_id: A.ownerIdOf(req.session) });
   res.status(201).json({ node: publicNode(node) });
 }));
 
@@ -295,7 +365,7 @@ app.post('/api/folders/path', T, wrap((req, res) => {
   const parentId = readParent(loc, req.body.parentId);
   const segs = splitPath(req.body.path);
   if (!segs.length) throw new HttpError(400, 'المسار فارغ.');
-  const id = D.tx(() => D.ensureFolderPath(loc, parentId, segs));
+  const id = D.tx(() => D.ensureFolderPath(loc, parentId, segs, A.ownerIdOf(req.session)));
   res.status(201).json({ node: publicNode(D.getNode(id)) });
 }));
 
@@ -326,9 +396,9 @@ app.post('/api/upload', T, upload.single('file'), wrap(async (req, res) => {
     await ST.putFile(storageKey, tmp);
     let node;
     try { node = D.tx(() => {
-      const folderId = segs.length ? D.ensureFolderPath(loc, parentId, segs) : parentId;
+      const folderId = segs.length ? D.ensureFolderPath(loc, parentId, segs, A.ownerIdOf(req.session)) : parentId;
       const name = D.uniqueName(loc, folderId, fileName);
-      return D.insertNode({ ...loc, parent_id: folderId, type: 'file', name, ext, mime: ALLOWED[ext], size: req.file.size, storage_key: storageKey });
+      return D.insertNode({ ...loc, parent_id: folderId, type: 'file', name, ext, mime: ALLOWED[ext], size: req.file.size, storage_key: storageKey, owner_id: A.ownerIdOf(req.session) });
     }); } catch (e) { D.releaseFiles([storageKey]); throw e; }
     res.status(201).json({ node: publicNode(node) });
   } catch (e) {
@@ -338,8 +408,18 @@ app.post('/api/upload', T, upload.single('file'), wrap(async (req, res) => {
 }));
 
 
+// المعلم يعدّل ويحذف ما أضافه هو فقط؛ المشرف يدير كل شيء
+function mustOwn(req, n) {
+  if (!A.owns(req.session, n.owner_id)) throw new HttpError(403, `لا يمكنك تعديل «${n.name}» لأنه من إضافة ${teacherName(n.owner_id) || 'المشرف'}.`);
+}
+function mustOwnTree(req, n) {
+  mustOwn(req, n);
+  const other = D.descendants(n.id).find((d) => !A.owns(req.session, d.owner_id));
+  if (other) throw new HttpError(403, `لا يمكن حذف «${n.name}» لأنه يحتوي على «${other.name}» من إضافة ${teacherName(other.owner_id) || 'المشرف'}.`);
+}
 app.patch('/api/nodes/:id', T, wrap((req, res) => {
   const n = mustNode(req.params.id);
+  mustOwn(req, n);
   let name = cleanName(req.body.name);
   if (n.type === 'file') {
     const ext = extOf(name);
@@ -352,6 +432,7 @@ app.patch('/api/nodes/:id', T, wrap((req, res) => {
 
 app.post('/api/nodes/:id/move', T, wrap((req, res) => {
   const n = mustNode(req.params.id);
+  mustOwnTree(req, n);
   const loc = readWriteLoc(req.body);
   const parentId = readParent(loc, req.body.parentId);
   if (parentId && (parentId === n.id || (n.type === 'folder' && D.isDescendant(parentId, n.id))))
@@ -377,7 +458,8 @@ app.post('/api/nodes/:id/copy', T, wrap((req, res) => {
     const root = D.tx(() => {
       const copyRec = (src, targetParent, name) => {
         const storageKey = src.type === 'file' ? src.storage_key : null;
-        const c = D.insertNode({ ...loc, parent_id: targetParent, type: src.type, name, ext: src.ext, mime: src.mime, size: src.size, storage_key: storageKey });
+        const c = D.insertNode({ ...loc, parent_id: targetParent, type: src.type, name, ext: src.ext, mime: src.mime, size: src.size, storage_key: storageKey,
+          owner_id: A.ownerIdOf(req.session), url: src.url, cover_key: src.cover_key, cover_mime: src.cover_mime }); // النسخة ملك لمن نسخها
         if (src.type === 'folder') {
           for (const child of D.db.prepare('SELECT * FROM nodes WHERE parent_id = ?').all(src.id)) copyRec(child, c.id, child.name);
         }
@@ -389,20 +471,81 @@ app.post('/api/nodes/:id/copy', T, wrap((req, res) => {
   }
 }));
 
+// ───────── الروابط (اسم + صورة + رابط يُفتح في نافذة جديدة) ─────────
+const COVER_TYPES = ['png', 'jpg', 'webp'];
+const coverUpload = multer({
+  storage: multer.diskStorage({ destination: D.TMP_DIR, filename: (req, file, cb) => cb(null, crypto.randomUUID()) }),
+  limits: { fileSize: 8 * 1024 * 1024, files: 1, fields: 20 },
+});
+function readUrl(raw) {
+  let u = String(raw || '').trim();
+  if (/^(javascript|data|vbscript|file|blob):/i.test(u)) throw new HttpError(400, 'الرابط يجب أن يبدأ بـ https://');
+  if (u && !/^https?:\/\//i.test(u)) u = `https://${u}`; // مثل drive.google.com/… بدون https
+  let parsed; try { parsed = new URL(u); } catch { throw new HttpError(400, 'الرابط غير صالح.'); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new HttpError(400, 'الرابط يجب أن يبدأ بـ https://');
+  return parsed.href.slice(0, 2000);
+}
+async function storeCover(file) {
+  if (!file) return null;
+  const ext = COVER_TYPES.find((e) => checkSignature(file.path, e));
+  if (!ext) { fs.rm(file.path, { force: true }, () => {}); throw new HttpError(415, 'الصورة يجب أن تكون PNG أو JPG أو WEBP.'); }
+  const key = `cover-${crypto.randomUUID()}.${ext}`;
+  await ST.putFile(key, file.path);
+  return { key, mime: ALLOWED[ext] };
+}
+app.post('/api/links', T, coverUpload.single('cover'), wrap(async (req, res) => {
+  try {
+    const loc = readWriteLoc(req.body);
+    const parentId = readParent(loc, req.body.parentId);
+    const name = cleanName(req.body.name);
+    const url = readUrl(req.body.url);
+    const cover = await storeCover(req.file);
+    const node = D.insertNode({ ...loc, parent_id: parentId, type: 'link', name: D.uniqueName(loc, parentId, name), url,
+      cover_key: cover?.key, cover_mime: cover?.mime, owner_id: A.ownerIdOf(req.session) });
+    res.status(201).json({ node: publicNode(node) });
+  } finally { if (req.file) fs.rm(req.file.path, { force: true }, () => {}); }
+}));
+app.patch('/api/links/:id', T, coverUpload.single('cover'), wrap(async (req, res) => {
+  try {
+    const n = mustNode(req.params.id);
+    if (n.type !== 'link') throw new HttpError(400, 'العنصر ليس رابطًا.');
+    mustOwn(req, n);
+    const name = cleanName(req.body.name);
+    if (D.uniqueName(n, n.parent_id, name, n.id) !== name) throw new HttpError(409, 'يوجد عنصر بالاسم نفسه في هذا المجلد.');
+    const url = readUrl(req.body.url);
+    let { cover_key: key, cover_mime: mime } = n;
+    const cover = await storeCover(req.file);
+    if (cover || req.body.removeCover === '1') { key = cover?.key || null; mime = cover?.mime || null; }
+    D.db.prepare(`UPDATE nodes SET name = ?, url = ?, cover_key = ?, cover_mime = ?, updated_at = datetime('now') WHERE id = ?`).run(name, url, key, mime, n.id);
+    if (key !== n.cover_key) D.releaseFiles([n.cover_key]);
+    res.json({ node: publicNode(D.getNode(n.id)) });
+  } finally { if (req.file) fs.rm(req.file.path, { force: true }, () => {}); }
+}));
+app.get('/api/nodes/:id/cover', A.requireUser, wrap(async (req, res) => {
+  const n = mustNode(req.params.id);
+  mustSee(req, n.section);
+  const file = n.cover_key && await ST.filePath(n.cover_key);
+  if (!file) throw new HttpError(404, 'لا توجد صورة.');
+  res.set({ 'Content-Type': n.cover_mime, 'Cache-Control': 'private, max-age=86400' });
+  res.sendFile(file);
+}));
+
 function deleteNodes(ids) {
   const all = new Map();
   for (const id of ids) { const n = D.getNode(Number(id)); if (n) for (const d of D.descendants(n.id)) all.set(d.id, d); }
   D.tx(() => { const del = D.db.prepare('DELETE FROM nodes WHERE id = ?'); for (const id of ids) del.run(Number(id)); }); // الحذف المتسلسل عبر ON DELETE CASCADE
-  D.releaseFiles([...all.values()]);
+  D.releaseFiles([...all.values()].flatMap((n) => [n.storage_key, n.cover_key]));
   return all.size;
 }
 app.delete('/api/nodes/:id', T, wrap((req, res) => {
   const n = mustNode(req.params.id);
+  mustOwnTree(req, n);
   res.json({ ok: true, deleted: deleteNodes([n.id]) });
 }));
 app.post('/api/nodes/delete', T, wrap((req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isInteger).slice(0, 1000) : [];
   if (!ids.length) throw new HttpError(400, 'لم يتم تحديد أي عناصر.');
+  for (const id of ids) { const n = D.getNode(id); if (n) mustOwnTree(req, n); }
   res.json({ ok: true, deleted: deleteNodes(ids) });
 }));
 

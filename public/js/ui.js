@@ -35,6 +35,9 @@ export const date = (s) => (s ? df.format(new Date(s.replace(' ', 'T') + 'Z')) :
 
 export function fileTypeBadge(n, large = false) {
   if (n.type === 'folder') return `<span class="ftype folder">${icon('folder', large ? 30 : 20)}</span>`;
+  if (n.type === 'link') return n.hasCover && !large
+    ? `<span class="ftype link cover"><img src="/api/nodes/${n.id}/cover?v=${encodeURIComponent(n.updatedAt || '')}" alt="" loading="lazy"></span>`
+    : `<span class="ftype link">${icon('link', large ? 30 : 20)}</span>`;
   const ext = esc(n.ext || '');
   const ic = { pdf: 'fileText', doc: 'fileText', docx: 'fileText', ppt: 'slides', pptx: 'slides', png: 'image', jpg: 'image', jpeg: 'image', webp: 'image' }[n.ext] || 'file';
   return `<span class="ftype ${ext}">${icon(ic, large ? 28 : 18)}<span class="tag"><span>${ext.toUpperCase()}</span></span></span>`;
