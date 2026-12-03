@@ -21,7 +21,7 @@ let lib = null;
 const stores = {};
 let strongOk = true;
 function store(name, strong) {
-  lib ||= require('@netlify/blobs');
+  lib ||= require('./vendor/netlify-blobs.cjs'); // نسخة مجمّعة داخل المشروع (انظر build.js)
   const k = `${name}:${strong && strongOk}`;
   stores[k] ||= lib.getStore(strong && strongOk ? { name, consistency: 'strong' } : { name });
   return stores[k];

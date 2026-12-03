@@ -20,3 +20,17 @@ esbuild.buildSync({
 const code = fs.readFileSync('public/build/app.js', 'utf8');
 acorn.parse(code, { ecmaVersion: 2019, sourceType: 'script' });
 console.log(`✓ public/build/app.js (${Math.round(code.length / 1024)} KB) متوافق مع ES2019 / Firefox 68`);
+
+// نسخة مجمّعة من مكتبة Netlify Blobs داخل المشروع: خادم Netlify لا يضمّن هذه المكتبة من node_modules
+// عند التجميع، فنضعها ملفًا محليًا يُستدعى بمسار نسبي (src/vendor/netlify-blobs.cjs)
+esbuild.buildSync({
+  entryPoints: [require.resolve('@netlify/blobs')],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  outfile: 'src/vendor/netlify-blobs.cjs',
+  legalComments: 'none',
+  logLevel: 'error',
+});
+console.log('✓ src/vendor/netlify-blobs.cjs');
