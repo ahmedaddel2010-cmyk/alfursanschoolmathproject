@@ -148,7 +148,7 @@ src/db.js            قاعدة البيانات وشجرة المجلدات
 src/auth.js          المصادقة وكلمات المرور
 src/storage.js       التخزين: قرص محلي أو Netlify Blobs
 src/chunks.js        رفع الملفات الكبيرة على أجزاء
-netlify/server/      نقطة تشغيل الموقع على Netlify
+src/netlify-entry.mjs  نقطة تشغيل الموقع على Netlify (تُجمَّع في netlify/server/index.mjs بالأمر npm run build)
 public/              الواجهة (HTML/CSS/JS) والخطوط والشعار
 storage/             البيانات والملفات المرفوعة (يُنشأ تلقائيًا)
 ```

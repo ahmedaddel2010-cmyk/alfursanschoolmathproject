@@ -20,6 +20,14 @@ const isLogged = () => state.role !== 'guest' && state.role !== 'gate'; // gate 
 const canSeeSection = (id) => isTeacher() || !/^grade-\d$/.test(id) || id === state.grade;
 const visibleSections = () => state.sections.filter((x) => canSeeSection(x.id));
 function applyMe(me) { Object.assign(state, { role: me.role, name: me.name || '', username: me.username || '', grade: me.grade || null, id: me.id || null, avatar: me.avatar || null, color1: me.color1 || null }); }
+// ينقل التركيز لأول حقل بعد لحظة، إلا إن كان المستخدم قد بدأ الكتابة في حقل آخر (حتى لا تذهب كتابته لحقل خطأ)
+function focusSoon(getEl) {
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (a && a !== document.body && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
+    const el = getEl(); if (el) el.focus();
+  }, 30);
+}
 async function refreshMe() { applyMe(await api('/api/me')); }
 async function loadWorkCounts() { try { state.workCounts = (await api('/api/works/counts')).counts; } catch { state.workCounts = []; } }
 const workCount = (f) => state.workCounts.filter((c) => Object.entries(f).every(([k, v]) => c[k] === v)).reduce((a, c) => a + c.works, 0);
@@ -224,7 +232,7 @@ function viewLogin(params) {
         <button type="button" class="mod-link" id="mod-close">${icon('arrowR', 15)} رجوع لدخول المعلمين</button>
       </form>
     </div></div></div>`;
-  $('#mod-open').onclick = () => { $('#pw-form').hidden = true; $('#mod-form').hidden = false; setTimeout(() => $('#mpw').focus(), 30); };
+  $('#mod-open').onclick = () => { $('#pw-form').hidden = true; $('#mod-form').hidden = false; focusSoon(() => $('#mpw')); };
   $('#mod-close').onclick = () => { $('#mod-form').hidden = true; $('#pw-form').hidden = false; };
 
   const open = (which, tab = 'login') => {
@@ -235,12 +243,12 @@ function viewLogin(params) {
     if (which === 'student') {
       $$('.tabs [data-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); });
       $('#stu-login').hidden = tab !== 'login'; $('#stu-reg').hidden = tab !== 'register';
-      setTimeout(() => (tab === 'login' ? $('#sl-g') : $('#sr-n')).focus(), 30);
+      focusSoon(() => (tab === 'login' ? $('#sl-g') : $('#sr-n')));
     } else if (which === 'teacher' && state.role === 'gate') {
       $$('[data-ttab]').forEach((b) => { b.classList.toggle('on', b.dataset.ttab === tab); b.setAttribute('aria-selected', b.dataset.ttab === tab); });
       $('#tl-form').hidden = tab !== 'login'; $('#tr-form').hidden = tab !== 'register';
-      setTimeout(() => (tab === 'login' ? $('#tl-u') : $('#tr-n')).focus(), 30);
-    } else if (which === 'teacher') setTimeout(() => $('#pw').focus(), 30);
+      focusSoon(() => (tab === 'login' ? $('#tl-u') : $('#tr-n')));
+    } else if (which === 'teacher') focusSoon(() => $('#pw'));
   };
   $$('[data-ttab]').forEach((b) => b.onclick = () => open('teacher', b.dataset.ttab));
   $$('[data-tgo]').forEach((a) => a.onclick = (e) => { e.preventDefault(); open('teacher', a.dataset.tgo); });
@@ -654,7 +662,7 @@ function linkDialog(n, target) {
   };
   $m('[data-ok]').onclick = submit;
   $m('#lk').onsubmit = (e) => { e.preventDefault(); submit(); };
-  setTimeout(() => $m('#lk-n').focus(), 30);
+  focusSoon(() => $m('#lk-n'));
 }
 function download(n) {
   const a = document.createElement('a'); a.href = `/api/files/${n.id}/download`; a.download = n.name; document.body.append(a); a.click(); a.remove();

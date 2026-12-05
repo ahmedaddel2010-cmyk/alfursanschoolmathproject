@@ -34,3 +34,26 @@ esbuild.buildSync({
   logLevel: 'error',
 });
 console.log('✓ src/vendor/netlify-blobs.cjs');
+
+// خادم Netlify: ملف واحد يضم الكود وكل المكتبات (express وغيرها)، لأن Netlify لا يرفع node_modules
+esbuild.buildSync({
+  entryPoints: ['src/netlify-entry.mjs'],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  outfile: 'netlify/server/index.mjs',
+  legalComments: 'none',
+  logLevel: 'error',
+  banner: { js: [
+    '// ملف مُولَّد بالأمر npm run build من src/netlify-entry.mjs — لا تعدّله يدويًا',
+    "import { createRequire as __nfCreateRequire } from 'node:module';",
+    'globalThis.require ??= __nfCreateRequire(import.meta.url);',
+  ].join('\n') },
+});
+const serverCode = fs.readFileSync('netlify/server/index.mjs', 'utf8');
+// esbuild يحوّل كل مكتبة غير مجمّعة إلى __require("…") أو import … from "…"
+const bare = [...serverCode.matchAll(/(?:__require\(|^import [^;]*? from |\bimport\()\s*["']([^"'./][^"']*)["']/gm)].map((m) => m[1])
+  .filter((m) => !m.startsWith('node:') && !require('module').builtinModules.includes(m));
+if (bare.length) throw new Error(`netlify/server/index.mjs still needs packages: ${[...new Set(bare)].join(', ')}`);
+console.log(`✓ netlify/server/index.mjs (${Math.round(serverCode.length / 1024)} KB) — خادم Netlify بلا مكتبات خارجية`);
